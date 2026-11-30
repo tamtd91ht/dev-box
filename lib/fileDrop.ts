@@ -22,7 +22,7 @@ const RULES: [RegExp, DropKind][] = [
   // .xlsm vẫn vào Office: editor tự báo vì sao chưa mở được file có macro,
   // rõ hơn là chặn ở đây với một câu chung chung.
   [/\.(xlsx|xlsm|csv)$/i, { target: 'office', label: 'Bảng tính' }],
-  [/\.docx$/i, { target: 'office', label: 'Văn bản' }],
+  [/\.docx?$/i, { target: 'office', label: 'Văn bản' }],
   [/\.(md|markdown|mdown|mkd|mdx)$/i, { target: 'tools', label: 'Markdown' }],
   [/\.json$/i, { target: 'tools', label: 'JSON' }],
   [/\.(xml|svg)$/i, { target: 'tools', label: 'XML' }],

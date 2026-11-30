@@ -141,6 +141,9 @@ export interface WordOpenResult {
   headers: HeaderFooter[];
   footers: HeaderFooter[];
   page: PageSetup;
+  /** File gốc là .doc (Word 97–2003): nội dung đi qua bộ chuyển đổi trên máy. `via: 'text'` = máy không có
+   *  Word / LibreOffice nên chỉ xem được chữ, `canSave` false. */
+  legacy?: { via: 'word' | 'libreoffice' | 'text'; canSave: boolean };
 }
 
 // ── Edit operations ─────────────────────────────────────────────────────────

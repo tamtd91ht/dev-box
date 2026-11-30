@@ -32,7 +32,7 @@ foreach ($lnk in $links) {
 # Go tro toi ProgID o tung duoi file TRUOC, roi moi xoa chinh ProgID. Chi dong
 # vao dung gia tri mang ten cua minh - khoa OpenWithProgids con giu lua chon
 # "Open with" cua cac app khac tren may.
-$exts = @('.xlsx', '.xlsm', '.csv', '.docx', '.md', '.markdown', '.json', '.xml', '.html', '.htm')
+$exts = @('.xlsx', '.xlsm', '.csv', '.docx', '.doc', '.md', '.markdown', '.json', '.xml', '.html', '.htm')
 foreach ($ext in $exts) {
   $key = "$classes\$ext\OpenWithProgids"
   if (-not (Test-Path $key)) { continue }

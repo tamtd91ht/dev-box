@@ -218,6 +218,8 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
   // vẫn được render trước ở server, đụng `window` ở đó là vỡ.
   const [view, setView] = useState<ViewPrefs>(DEFAULT_VIEW);
   const [busy, setBusy] = useState(false);
+  /** File .doc đang được chuyển đổi khi mở (lần đầu mất vài giây — Word phải khởi động). */
+  const [convertingDoc, setConvertingDoc] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const [focusBlock, setFocusBlock] = useState<number | null>(null);
@@ -297,13 +299,13 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
   }, [clearHistory]);
 
   const openPath = useCallback(async (p: string) => {
-    setBusy(true); setErr(null);
+    setBusy(true); setErr(null); setConvertingDoc(/\.doc$/i.test(p));
     try {
       applyOpen(await openWordFile(p));
     } catch (e) {
       setErr((e as Error).message);
     } finally {
-      setBusy(false);
+      setBusy(false); setConvertingDoc(false);
     }
   }, [applyOpen]);
 
@@ -950,7 +952,7 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
   const doPrint = useCallback(() => {
     if (!file) return;
     const name = file.path.split(/[\\/]/).pop() ?? 'tai-lieu';
-    const html = buildPrintHtml(blocks, page, headers, footers, name.replace(/\.docx$/i, ''));
+    const html = buildPrintHtml(blocks, page, headers, footers, name.replace(/\.docx?$/i, ''));
     const w = window.open('', '_blank');
     if (!w) { setErr('Trình duyệt chặn cửa sổ in — hãy cho phép pop-up cho trang này.'); return; }
     w.document.write(html);
@@ -1083,7 +1085,7 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
           <div className="office-hero-ico" aria-hidden>🗎</div>
           <div className="office-hero-title">Word Editor</div>
           <p className="office-hero-sub">
-            Mở file <code>.docx</code> trên máy — soạn thảo, định dạng, kẻ bảng
+            Mở file <code>.docx</code> hoặc <code>.doc</code> (Word 97–2003) trên máy — soạn thảo, định dạng, kẻ bảng
             rồi lưu ghi đè an toàn.
           </p>
           <div className="office-hero-points">
@@ -1108,6 +1110,11 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
               ＋ Tạo file mới
             </button>
           </div>
+          {busy && convertingDoc && (
+            <p className="office-hero-sub small" role="status">
+              Đang chuyển file <code>.doc</code> sang dạng sửa được — lần đầu mất vài giây…
+            </p>
+          )}
           {err && !createOpen && <pre className="code" style={{ color: 'var(--err)', whiteSpace: 'pre-wrap', maxWidth: '100%' }}>{err}</pre>}
         </div>
         {recent.length > 0 && (
@@ -1133,8 +1140,8 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
         )}
         {pickerOpen && (
           <FolderPicker
-            title="Chọn file .docx"
-            fileExts={['docx']}
+            title="Chọn file Word (.docx / .doc)"
+            fileExts={['docx', 'doc']}
             onPickFile={(p) => void openPath(p)}
             onPick={() => {}}
             onClose={() => setPickerOpen(false)}
@@ -1181,9 +1188,10 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
         sizeBytes={file.sizeBytes}
         dirty={dirtyCount}
         saving={busy && saveOpen}
-        canSave={!busy && dirtyCount > 0 && allowWrite}
+        canSave={!busy && dirtyCount > 0 && allowWrite && file.legacy?.canSave !== false}
         saveTitle={!allowWrite
           ? 'Ghi file đang tắt — đặt OFFICE_ALLOW_WRITE=true trong .env.local'
+          : file.legacy?.canSave === false ? 'File .doc chỉ xem được — máy chưa có Microsoft Word / LibreOffice để ghi lại'
           : dirtyCount === 0 ? 'Chưa có thay đổi nào' : 'Lưu — ghi đè file (Ctrl+S)'}
         onSave={() => setSaveOpen(true)}
         canUndo={!busy && undoRef.current.length > 0}
@@ -1246,6 +1254,17 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
         <div className="sheet-banner">
           ⚠ Tài liệu quá dài — chỉ hiển thị {blocks.length.toLocaleString('vi')} khối đầu.
           Sửa trong vùng hiển thị vẫn an toàn cho phần còn lại.
+        </div>
+      )}
+      {file.legacy && (
+        <div className="sheet-banner">
+          {file.legacy.via === 'text' ? (
+            <>⚠ File <b>.doc</b> (Word 97–2003) — máy chưa có Microsoft Word hoặc LibreOffice nên chỉ <b>xem được chữ</b>,
+              không sửa / lưu được. Cài một trong hai, hoặc mở bằng ứng dụng ngoài rồi Save As .docx.</>
+          ) : (
+            <>🗎 File <b>.doc</b> (Word 97–2003) — đang sửa qua {file.legacy.via === 'word' ? 'Microsoft Word' : 'LibreOffice'} trên máy.
+              Lưu vẫn ghi đè đúng file <b>.doc</b> này (mất vài giây để chuyển đổi).</>
+          )}
         </div>
       )}
       {extChanged && (
@@ -1318,8 +1337,8 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
 
       {pickerOpen && (
         <FolderPicker
-          title="Chọn file .docx"
-          fileExts={['docx']}
+          title="Chọn file Word (.docx / .doc)"
+          fileExts={['docx', 'doc']}
           onPickFile={(p) => { if (confirmDiscard('mở file khác')) void openPath(p); }}
           onPick={() => {}}
           onClose={() => setPickerOpen(false)}
@@ -1375,6 +1394,7 @@ export default function WordWorkspace({ initialPath, onDocState, active = true }
             </ul>
 
             <div className="sheet-save-note">
+              {file.legacy && <>File <b>.doc</b>: {file.legacy.via === 'word' ? 'Microsoft Word' : 'LibreOffice'} sẽ chuyển bản sửa về định dạng Word 97–2003 trước khi ghi — mất vài giây. </>}
               File gốc bị ghi đè trực tiếp, không tạo bản sao lưu
               (ghi file tạm rồi rename — không có trạng thái ghi dở). Đoạn không sửa giữ nguyên 100% định dạng.
             </div>

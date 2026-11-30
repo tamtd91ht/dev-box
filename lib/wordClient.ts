@@ -25,7 +25,7 @@ import { promises as fs } from 'fs';
 import JSZip from 'jszip';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import type {
-  ParaFormatPatch, RunFormatPatch, RunSpan, WordOp, WordOpenResult,
+  ParaFormatPatch, RunFormatPatch, RunSpan, WordBlock, WordOp, WordOpenResult,
   WordSaveResult, WordTemplate,
 } from './word';
 import { runsText } from './word';
@@ -38,7 +38,9 @@ import {
   assertNotStale,
   atomicWrite,
   openWithDefaultApp,
+  type OfficeTarget,
 } from './officeFiles';
+import { docAsDocx, docxAsDoc, docPlainParagraphs, primeDocCache } from './wordLegacy';
 import {
   R_NS, W, type XDoc, type XEl,
   appendChild, attr, elementChildren, findChild, findChildren, insertBefore, insertOrdered,
@@ -64,8 +66,10 @@ export { MAX_FILE_BYTES };
 
 export const MAX_BLOCKS = 5000;
 
+/** .doc (Word 97–2003) đi vòng qua bộ chuyển đổi trên máy — xem lib/wordLegacy.ts. */
+const EXTS = ['.docx', '.doc'];
+
 const REFUSED = {
-  '.doc': 'Định dạng Word 97–2003 (.doc) không hỗ trợ — mở bằng Word rồi Save As .docx trước.',
   '.docm': '.docm (file có macro) không được hỗ trợ — lưu lại sẽ mất VBA. Hãy Save As .docx trước.',
 };
 
@@ -79,13 +83,13 @@ const writeGate = () => {
 
 /** mtime + dung lượng hiện tại — để app biết file vừa bị sửa bởi chương trình khác. */
 export async function statDocx(rawPath: unknown): Promise<{ mtimeMs: number; sizeBytes: number }> {
-  const t = await resolveOfficeFile(rawPath, ['.docx'], REFUSED);
+  const t = await resolveOfficeFile(rawPath, EXTS, REFUSED);
   return { mtimeMs: t.mtimeMs, sizeBytes: t.sizeBytes };
 }
 
 /** Mở .docx bằng ứng dụng mặc định của OS (Word / WPS / LibreOffice…). */
 export async function openDocxExternal(rawPath: unknown): Promise<{ path: string }> {
-  const t = await resolveOfficeFile(rawPath, ['.docx'], REFUSED);
+  const t = await resolveOfficeFile(rawPath, EXTS, REFUSED);
   await openWithDefaultApp(t.abs);
   return { path: t.abs };
 }
@@ -93,8 +97,18 @@ export async function openDocxExternal(rawPath: unknown): Promise<{ path: string
 // ── open ─────────────────────────────────────────────────────────────────────
 
 export async function openDocx(rawPath: unknown): Promise<WordOpenResult> {
-  const t = await resolveOfficeFile(rawPath, ['.docx'], REFUSED);
-  const parsed = await readDocx(t.abs, await fs.readFile(t.abs));
+  const t = await resolveOfficeFile(rawPath, EXTS, REFUSED);
+  let buf: Buffer;
+  let legacy: WordOpenResult['legacy'];
+  if (t.ext === '.doc') {
+    const conv = await docAsDocx(t);
+    if (!conv) return openDocAsText(t);
+    buf = conv.buf;
+    legacy = { via: conv.via, canSave: true };
+  } else {
+    buf = await fs.readFile(t.abs);
+  }
+  const parsed = await readDocx(t.abs, buf);
   const nums = await readNumbering(parsed.zip);
 
   const els = collectBlockEls(parsed.body);
@@ -110,6 +124,21 @@ export async function openDocx(rawPath: unknown): Promise<WordOpenResult> {
     headers,
     footers,
     page: readPageSetup(parsed.body),
+    ...(legacy ? { legacy } : {}),
+  };
+}
+
+/** Máy không có Word / LibreOffice: chỉ hiện chữ của .doc, khoá mọi chỉnh sửa. */
+async function openDocAsText(t: OfficeTarget): Promise<WordOpenResult> {
+  const lines = await docPlainParagraphs(t.abs);
+  const blocks: WordBlock[] = lines.slice(0, MAX_BLOCKS).map((line) => ({
+    kind: 'p', runs: line ? [{ t: line }] : [], locked: true, lockReason: 'file .doc chỉ xem được chữ',
+  }));
+  return {
+    path: t.abs, sizeBytes: t.sizeBytes, mtimeMs: t.mtimeMs, blocks,
+    truncated: lines.length > MAX_BLOCKS, headers: [], footers: [],
+    page: { w: 595.3, h: 841.9, mt: 72, mr: 72, mb: 72, ml: 72 },
+    legacy: { via: 'text', canSave: false },
   };
 }
 
@@ -827,12 +856,21 @@ export interface SaveDocxInput {
 
 export async function saveDocx(input: SaveDocxInput): Promise<WordSaveResult> {
   writeGate();
-  const t = await resolveOfficeFile(input.path, ['.docx'], REFUSED);
+  const t = await resolveOfficeFile(input.path, EXTS, REFUSED);
   assertNotStale(t, input.mtimeMs);
   const ops = sanitizeOps(input.ops);
   if (ops.length === 0) throw new Error('Không có thay đổi nào để lưu.');
 
-  const parsed = await readDocx(t.abs, await fs.readFile(t.abs));
+  // .doc: phát lại op log trên bản .docx đã chuyển (cùng bản client đang thấy), rồi chuyển ngược về .doc.
+  let src: Buffer;
+  if (t.ext === '.doc') {
+    const conv = await docAsDocx(t);
+    if (!conv) throw new Error('Lưu file .doc cần Microsoft Word hoặc LibreOffice trên máy.');
+    src = conv.buf;
+  } else {
+    src = await fs.readFile(t.abs);
+  }
+  const parsed = await readDocx(t.abs, src);
   const { zip, doc, body, decl } = parsed;
   const numIds = new NumIdPool(await numberingContext(parsed));
 
@@ -999,7 +1037,8 @@ export async function saveDocx(input: SaveDocxInput): Promise<WordSaveResult> {
   }
 
   const outBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  await atomicWrite(t.abs, Buffer.from(outBuf));
+  const docxOut = Buffer.from(outBuf);
+  await atomicWrite(t.abs, t.ext === '.doc' ? await docxAsDoc(docxOut) : docxOut);
 
   const tally = ops.reduce<Record<string, number>>((acc, o) => {
     acc[o.op] = (acc[o.op] ?? 0) + 1;
@@ -1010,6 +1049,7 @@ export async function saveDocx(input: SaveDocxInput): Promise<WordSaveResult> {
   console.log(`WORD_AUDIT operation=SAVE path=${t.abs} ${summary} ts=${new Date().toISOString()}`);
 
   const st = await fs.stat(t.abs);
+  if (t.ext === '.doc') await primeDocCache({ ...t, mtimeMs: st.mtimeMs, sizeBytes: st.size }, docxOut);
   return {
     sizeBytes: st.size, mtimeMs: st.mtimeMs,
     ...(replaced > 0 ? { replaced } : {}),

@@ -31,7 +31,7 @@ type Kind = 'sheet' | 'word';
 
 const KIND_META: Record<Kind, { icon: string; label: string; hint: string }> = {
   sheet: { icon: '▦', label: 'Bảng tính', hint: 'Excel .xlsx / .csv' },
-  word: { icon: '🗎', label: 'Văn bản', hint: 'Word .docx' },
+  word: { icon: '🗎', label: 'Văn bản', hint: 'Word .docx / .doc' },
 };
 
 interface OfficeTab {
@@ -66,7 +66,7 @@ export interface OfficeApi {
 
 /** Đuôi file → loại editor. Khớp với OPENABLE_EXTS trong electron/main.cjs. */
 function kindForPath(p: string): Kind {
-  return /\.docx$/i.test(p) ? 'word' : 'sheet';
+  return /\.docx?$/i.test(p) ? 'word' : 'sheet';
 }
 
 /** Tab mới lấy id tăng dần — không dùng path làm id vì mở 2 tab cùng file là hợp lệ. */

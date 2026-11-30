@@ -62,7 +62,7 @@ foreach ($lnk in $links) {
 # viec nguoi dung tu quyet trong Settings cua Windows. Script cai dat gianh lay
 # thi lan sau cai Office vao se thanh mo nham.
 $progId  = 'VhsDevBox.Document'
-$exts    = @('.xlsx', '.xlsm', '.csv', '.docx', '.md', '.markdown', '.json', '.xml', '.html', '.htm')
+$exts    = @('.xlsx', '.xlsm', '.csv', '.docx', '.doc', '.md', '.markdown', '.json', '.xml', '.html', '.htm')
 $classes = 'HKCU:\Software\Classes'
 
 # "%1" = duong dan file nguoi dung bam vao. Tham so truoc no la thu muc repo:
