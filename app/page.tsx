@@ -12,6 +12,7 @@ import WebhookReceiver from '@/components/WebhookReceiver';
 import type { IntegrationView } from '@/components/ApiExplorerWorkspace';
 import type { MonitorSummary } from '@/components/monitor/MonitorWorkspace';
 import type { OfficeApi } from '@/components/OfficeWorkspace';
+import type { ImageApi } from '@/components/image/ImageWorkspace';
 import type { ToolsApi } from '@/components/ToolsWorkspace';
 import PackManager from '@/components/PackManager';
 import AutomationHost from '@/components/AutomationHost';
@@ -93,6 +94,8 @@ const AppsWorkspace = memo(dynamic(() => loadPane(() => import('@/components/App
 const ToolsWorkspace = memo(dynamic(() => loadPane(() => import('@/components/ToolsWorkspace')), { ssr: false, loading: PaneLoading }));
 // STT & TTS — cùng component với Tools › Giọng nói, đưa lên menu chính cho dễ thấy.
 const SpeechPanel = memo(dynamic(() => loadPane(() => import('@/components/SpeechPanel')), { ssr: false, loading: PaneLoading }));
+// Chỉnh sửa ảnh — engine ComfyUI chỉ bật khi dùng công cụ AI (lib/imageEngine.ts).
+const ImageWorkspace = memo(dynamic(() => loadPane(() => import('@/components/image/ImageWorkspace')), { ssr: false, loading: PaneLoading }));
 // Gửi prompt tới OpenAI (ChatGPT qua API) — khoá API chỉ ở server (lib/openaiServer.ts).
 const OpenAiWorkspace = memo(dynamic(() => loadPane(() => import('@/components/OpenAiWorkspace')), { ssr: false, loading: PaneLoading }));
 const ApiWorkspace = memo(dynamic(() => loadPane(() => import('@/components/ApiWorkspace')), { ssr: false, loading: PaneLoading }));
@@ -127,6 +130,7 @@ const PANE_PREFETCH: (() => Promise<unknown>)[] = [
   () => import('@/components/AppsWorkspace'),
   () => import('@/components/ToolsWorkspace'),
   () => import('@/components/OpenAiWorkspace'),
+  () => import('@/components/image/ImageWorkspace'),
   () => import('@/components/ApiWorkspace'),
   () => import('@/components/ApiExplorerWorkspace'),
   () => import('@/components/RemoteWorkspace'),
@@ -286,6 +290,7 @@ const TABS: { key: Mode; icon: string; label: string; badge: string }[] = [
   { key: 'apps', icon: '⚙', label: 'Apps', badge: 'run' },
   { key: 'tools', icon: '🧰', label: 'Tools', badge: 'fmt' },
   { key: 'speech', icon: '🎙', label: 'Giọng nói', badge: 'stt·tts' },
+  { key: 'image', icon: '🖼', label: 'Ảnh', badge: 'ai' },
   { key: 'openai', icon: '🤖', label: 'OpenAI', badge: 'gpt' },
   { key: 'claude', icon: '✳', label: 'ClaudeAI', badge: 'claude' },
   { key: 'api', icon: '📮', label: 'API', badge: 'http' },
@@ -447,12 +452,14 @@ export default function Home() {
   const toolsApi = useRef<ToolsApi | null>(null);
   const onOfficeReady = useCallback((api: OfficeApi) => { officeApi.current = api; }, []);
   const onToolsReady = useCallback((api: ToolsApi) => { toolsApi.current = api; }, []);
+  const imageApi = useRef<ImageApi | null>(null);
+  const onImageReady = useCallback((api: ImageApi) => { imageApi.current = api; }, []);
 
   /** Mở một file trên đĩa ở đúng view theo đuôi file. Đường chung cho "Open
    *  with" từ Explorer và kéo thả (lib/fileDrop.ts). */
   const openLocalPath = useCallback((filePath: string) => {
-    const office = classifyFile(filePath)?.target === 'office';
-    const target = office ? 'office' : 'tools';
+    // Loại lạ (không có trong bảng) vẫn thử mở ở Tools dạng text như trước.
+    const target = classifyFile(filePath)?.target ?? 'tools';
     // Chuyển tab TRƯỚC khi mở: pane chỉ mount lần đầu được ghé thăm (xem
     // `visited`), chưa vào tab Tools lần nào thì ToolsWorkspace còn chưa tồn
     // tại nên chưa kịp đăng ký API.
@@ -463,7 +470,7 @@ export default function Home() {
     // đầu đã ăn nên không ai phải chờ.
     let tries = 0;
     const tick = () => {
-      const api = office ? officeApi.current : toolsApi.current;
+      const api = target === 'office' ? officeApi.current : target === 'image' ? imageApi.current : toolsApi.current;
       if (api) { api.openFile(filePath); return; }
       // Bỏ cuộc sau ~15s: workspace là chunk tải động, lần đầu dưới `next dev`
       // còn phải biên dịch nên 2s như trước là hụt.
@@ -521,7 +528,7 @@ export default function Home() {
   }, [dropHover]);
 
   /** Props kéo thả cho nút menu `key` — chỉ Office/Tools nhận file. */
-  const menuDropProps = (key: string) => (key !== 'office' && key !== 'tools' ? {} : {
+  const menuDropProps = (key: string) => (key !== 'office' && key !== 'tools' && key !== 'image' ? {} : {
     onDragOver: (e: React.DragEvent) => {
       if (!isFileDrag(e.dataTransfer)) return;
       e.preventDefault();
@@ -859,7 +866,7 @@ export default function Home() {
                 t.key === 'mail' && mailUnread > 0 && !shown('mail') ? 'ms-alert' : '',
                 nUnread > 0 && !shown(t.key) ? 'ms-alert' : '',
                 // Đang rê file: sáng các nút nhận được file, đậm nút đang trỏ vào.
-                fileDragging && (t.key === 'office' || t.key === 'tools') ? 'ms-droppable' : '',
+                fileDragging && (t.key === 'office' || t.key === 'tools' || t.key === 'image') ? 'ms-droppable' : '',
                 dropHover === t.key ? 'ms-drophover' : '',
               ].filter(Boolean).join(' ')}
               onClick={(e) => pickTab(t.key, e)}
@@ -1117,6 +1124,11 @@ export default function Home() {
         {visited.speech && (
           <main className="workspace" data-pane="speech" style={pane('speech')} aria-hidden={!shown('speech')}>
             <div className="panel sheet-panel"><SpeechPanel /></div>
+          </main>
+        )}
+        {visited.image && (
+          <main className="workspace" data-pane="image" style={pane('image')} aria-hidden={!shown('image')}>
+            <div className="panel sheet-panel"><ImageWorkspace visible={shown('image')} onReady={onImageReady} /></div>
           </main>
         )}
         {visited.openai && (

@@ -675,7 +675,7 @@ export default function ToolsWorkspace({ onReady }: ToolsWorkspaceProps = {}) {
       if (!known.length && all.length === 1) { await openLocalFile(all[0].path); return; }
       // Thả nhiều file: mỗi file Tools một tab con, file Office sang Office.
       for (const d of known) {
-        if (classifyFile(d.name)!.target === 'office') requestOpenPath(d.path);
+        if (classifyFile(d.name)!.target !== 'tools') requestOpenPath(d.path);
         else await openLocalFile(d.path);
       }
       const skipped = all.filter((d) => !classifyFile(d.name)).map((d) => d.name);

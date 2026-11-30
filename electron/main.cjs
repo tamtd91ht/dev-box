@@ -53,6 +53,7 @@ const OPENABLE_EXTS = new Set([
   '.docx', '.doc', // tab Office → Văn bản (.doc qua Word / LibreOffice trên máy)
   '.md', '.markdown', '.mdown', '.mkd', '.mdx', // tab Tools → Markdown
   '.json', '.xml', '.svg', '.html', '.htm', // tab Tools → JSON/XML/HTML
+  '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.gif', '.avif', // tab Ảnh
 ]);
 
 /**

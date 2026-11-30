@@ -95,6 +95,12 @@ data/browser/
 data/work-images/
 # Model Whisper cho STT (lib/speechServer.ts) — vài trăm MB, tự tải lại khi cần
 data/models/
+# Tab Ảnh: bản clone ComfyUI + venv + model (hàng chục GB), phiên bản ảnh đang sửa,
+# uv tải riêng — tất cả dựng lại được bằng `npm run image:setup`
+data/comfyui/
+data/image-work/
+data/image-tools/
+__pycache__/
 electron/dist/
 
 # IDE config + ad-hoc screenshots dropped into the repo root

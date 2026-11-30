@@ -10,7 +10,7 @@
 // electron/main.cjs (đường "Open with") nhưng rộng hơn: kéo thả thì người
 // dùng cố ý chọn file, nên text thường (log, yaml, sql…) cũng mở được.
 
-export type DropTarget = 'office' | 'tools';
+export type DropTarget = 'office' | 'tools' | 'image';
 
 export interface DropKind {
   target: DropTarget;
@@ -23,6 +23,8 @@ const RULES: [RegExp, DropKind][] = [
   // rõ hơn là chặn ở đây với một câu chung chung.
   [/\.(xlsx|xlsm|csv)$/i, { target: 'office', label: 'Bảng tính' }],
   [/\.docx?$/i, { target: 'office', label: 'Văn bản' }],
+  // Ảnh raster → tab Ảnh (.svg vẫn là văn bản XML, mở ở Tools).
+  [/\.(png|jpe?g|webp|bmp|tiff?|gif|avif)$/i, { target: 'image', label: 'Ảnh' }],
   [/\.(md|markdown|mdown|mkd|mdx)$/i, { target: 'tools', label: 'Markdown' }],
   [/\.json$/i, { target: 'tools', label: 'JSON' }],
   [/\.(xml|svg)$/i, { target: 'tools', label: 'XML' }],

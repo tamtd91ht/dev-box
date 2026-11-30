@@ -55,7 +55,9 @@
     "check:univer": "tsx scripts/check-sheet-univer.ts",
     "check:univer-load": "tsx scripts/check-univer-headless.ts",
     "check:univer-save": "set OFFICE_ALLOW_WRITE=true&& tsx scripts/check-univer-save.ts",
-    "check:word": "set OFFICE_ALLOW_WRITE=true&& tsx scripts/check-word.ts"
+    "check:word": "set OFFICE_ALLOW_WRITE=true&& tsx scripts/check-word.ts",
+    "image:setup": "node scripts/image-engine-setup.cjs",
+    "check:image": "tsx scripts/check-image.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

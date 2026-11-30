@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tab Ảnh — chỉnh sửa ảnh, có AI (ComfyUI chạy ngầm).** Mở ảnh bằng nút, kéo thả, dán Ctrl+V, hoặc thả lên menu.
+  **Cơ bản** (không cần engine): cắt theo tỉ lệ, xoay / lật / nắn nghiêng, đổi cỡ, chỉnh màu có xem trước đúng kết
+  quả. **AI**: xoá vật thể (LaMa), tách nền (BiRefNet — nền trong suốt / màu / làm mờ), làm nét ×2 ×4 (Real-ESRGAN),
+  vẽ lại vùng chọn theo mô tả, hài hoà vùng ghép, sửa theo câu lệnh (Qwen-Image-Edit), bấm-chọn vật thể (SAM 3).
+  Engine là ComfyUI ghim `v0.46.4` trong `data/comfyui`, **chỉ bật khi bấm chạy** một công cụ AI và tự tắt sau 10
+  phút rảnh. **Mỗi máy tự dò phần cứng**: có GPU NVIDIA → torch CUDA + mở công cụ nặng; không có → CPU, công cụ nặng
+  hiện mờ kèm lý do. Cài bằng nút trong hộp thoại Engine hoặc `npm run image:setup`; model tải theo gói, tạm dừng /
+  tải tiếp được. Công cụ có tô vùng chỉ đổi pixel trong vùng tô (ngoài vùng giữ nguyên từng bit — có kiểm trong
+  `npm run check:image -- --run`). Mỗi thao tác là một bước lịch sử, file gốc chỉ đổi khi bấm Lưu. Ô **Trợ lý** xem
+  ảnh + yêu cầu tiếng Việt để chọn công cụ và điền mô tả tiếng Anh, và nhận xét kết quả.
+  *Chưa kiểm:* nhánh GPU (torch CUDA, Qwen-Image-Edit, SD 1.5 28 bước) mới đối chiếu cấu trúc với ComfyUI, chưa
+  chạy thật vì máy viết ra nó không có GPU; bấm-chọn vật thể và ô Trợ lý chưa thử trên app.
+
 - **Trợ lý AI đọc nhóm Zalo mà không cần mở nhóm.** Đang ở menu khác, hoặc đang đọc hội thoại khác ngay trong
   Zalo, vẫn hỏi được "phân tích nhóm A", "nhóm X hôm nay bàn gì", "mở các link trong nhóm Y": trợ lý có hành động
   mới `open_chat` — tìm hội thoại theo tên trong Zalo của menu Workspace (không phân biệt dấu / hoa thường, khớp
