@@ -16,6 +16,7 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -322,6 +323,10 @@ async function start(): Promise<string> {
     env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', ELECTRON_RUN_AS_NODE: undefined },
   });
   s.child = child; s.pid = child.pid ?? 0; s.port = port;
+  // Ưu tiên THẤP hơn app: torch dùng hết mọi nhân, để ưu tiên thường thì server
+  // Next (và cả giao diện) bị bỏ đói — poll tiến độ quá hạn, app giật. Hạ ưu
+  // tiên không làm engine chậm đi khi máy rảnh, chỉ nhường khi app cần CPU.
+  try { if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* không hạ được thì thôi */ }
   child.stdout?.on('data', (d: Buffer) => pushLog(d.toString('utf8')));
   child.stderr?.on('data', (d: Buffer) => pushLog(d.toString('utf8')));
   let exited: string | null = null;

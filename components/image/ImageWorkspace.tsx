@@ -299,10 +299,17 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
     if (!jobId) return;
     let stop = false;
     let t: ReturnType<typeof setTimeout> | undefined;
+    // Engine chạy model là CPU kín 100% — server có lúc trả lời poll rất chậm
+    // hoặc quá hạn. Một lượt hỏi hụt KHÔNG có nghĩa job hỏng: hỏi lại, chỉ bỏ
+    // cuộc khi hụt liên tiếp nhiều lần (server chết thật).
+    let misses = 0;
     const tick = async () => {
       let j: JobView;
-      try { j = await imageApi.poll(jobId); } catch (e) {
-        if (!stop) { setErr((e as Error).message); setJobId(null); setJob(null); }
+      try { j = await imageApi.poll(jobId); misses = 0; } catch (e) {
+        if (stop) return;
+        const gone = /Không còn lượt chạy/.test((e as Error).message);
+        if (!gone && ++misses < 10) { t = setTimeout(tick, 2000); return; }
+        setErr((e as Error).message); setJobId(null); setJob(null);
         return;
       }
       if (stop) return;

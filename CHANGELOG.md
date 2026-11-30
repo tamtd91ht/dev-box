@@ -18,8 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tải tiếp được. Công cụ có tô vùng chỉ đổi pixel trong vùng tô (ngoài vùng giữ nguyên từng bit — có kiểm trong
   `npm run check:image -- --run`). Mỗi thao tác là một bước lịch sử, file gốc chỉ đổi khi bấm Lưu. Ô **Trợ lý** xem
   ảnh + yêu cầu tiếng Việt để chọn công cụ và điền mô tả tiếng Anh, và nhận xét kết quả.
+  Engine chạy ở mức ưu tiên thấp hơn app để giao diện không giật khi model dùng hết CPU.
   *Chưa kiểm:* nhánh GPU (torch CUDA, Qwen-Image-Edit, SD 1.5 28 bước) mới đối chiếu cấu trúc với ComfyUI, chưa
-  chạy thật vì máy viết ra nó không có GPU; bấm-chọn vật thể và ô Trợ lý chưa thử trên app.
+  chạy thật vì máy viết ra nó không có GPU.
 
 - **Trợ lý AI đọc nhóm Zalo mà không cần mở nhóm.** Đang ở menu khác, hoặc đang đọc hội thoại khác ngay trong
   Zalo, vẫn hỏi được "phân tích nhóm A", "nhóm X hôm nay bàn gì", "mở các link trong nhóm Y": trợ lý có hành động

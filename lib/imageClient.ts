@@ -20,7 +20,7 @@ export const imageApi = {
   basic: (doc: string, v: number, op: BasicOp) => post<VersionView>({ action: 'basic', doc, v, op }, 120_000),
   run: (doc: string, v: number, tool: ToolId, extra: { mask?: string; prompt?: string; options?: RunOptions }) =>
     post<{ id: string }>({ action: 'run', doc, v, tool, ...extra }, 120_000),
-  poll: (id: string) => post<JobView>({ action: 'run.poll', id }, 15_000),
+  poll: (id: string) => post<JobView>({ action: 'run.poll', id }, 30_000),
   cancel: (id: string) => post<void>({ action: 'run.cancel', id }, 15_000),
 
   /** Lưu; file đích đã có mà chưa cho ghi đè → trả { exists } thay vì ném lỗi. */
