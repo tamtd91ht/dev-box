@@ -33,6 +33,7 @@ import { flattenEsMapping, type EsField } from '@/lib/esDsl';
 import ExportModal from './ExportModal';
 import QueryEditor from './QueryEditor';
 import AggsResult from './AggsResult';
+import AggsExportModal from './AggsExportModal';
 import QueryVarsModal from './QueryVarsModal';
 import { loadQueryVars, saveQueryVars, resolveVars, hasRefs, describeStats, prettyResolved, type QueryVar, type VarStat } from '@/lib/esQueryVars';
 import { usePresetSync } from '@/lib/presetSync';
@@ -299,6 +300,8 @@ function BrowserSession({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  /** Hộp thoại xuất aggs đang mở — `only` = bấm ⬇ trên một card (chỉ chọn sẵn agg đó). */
+  const [aggsExport, setAggsExport] = useState<{ only?: string } | null>(null);
   const rx = useResultExpand();
   const flt = useResultFilter(result?.docs, (d) => d.json);
   const [notice, setNotice] = useState<string | null>(null);
@@ -604,8 +607,13 @@ function BrowserSession({
                         <>
                           <div className="status-line" style={{ gap: 8 }}>
                             <strong style={{ fontSize: 12.5 }}>Σ Aggregations</strong>
+                            <span style={{ flex: 1 }} />
+                            <button className="chip-btn" disabled={busy}
+                              title="Xuất aggregations ra .xlsx — chọn agg, cột, kiểu trình bày trong hộp thoại"
+                              onClick={() => setAggsExport({})}>⬇ Export aggs</button>
                           </div>
-                          <AggsResult json={result.aggs.json} truncated={result.aggs.truncated} />
+                          <AggsResult json={result.aggs.json} truncated={result.aggs.truncated}
+                            onExport={(name) => setAggsExport({ only: name })} />
                         </>
                       )}
                       {result.docs.length === 0 && (
@@ -664,6 +672,26 @@ function BrowserSession({
       </div>
       {treeVisible && <Splitter {...tree.grip} />}
 
+      {aggsExport && selected && result?.aggs && (
+        <AggsExportModal
+          target={selected}
+          only={aggsExport.only}
+          // Bản đang hiển thị còn nguyên thì xuất đúng cái đang nhìn; bị cắt bớt thì chạy lại lấy bản đầy đủ.
+          aggs={result.aggs.truncated ? null : parseAggs(result.aggs.json)}
+          loadFull={async () => {
+            const r = await searchEs(connectionId, selected, { body: resolved?.from === body ? resolved.text : body, aggsFull: true });
+            const a = r.aggs ? parseAggs(r.aggs.json) : null;
+            if (!a) throw new Error('Query không trả về aggregations');
+            return a;
+          }}
+          onClose={() => setAggsExport(null)}
+          onDone={(rows, filename) => {
+            setAggsExport(null);
+            setNotice(`Đã xuất ${rows.toLocaleString('en-US')} dòng aggs → ${filename}`);
+            setTimeout(() => setNotice(null), 5000);
+          }}
+        />
+      )}
       {exportOpen && selected && result && (
         <ExportModal
           connectionId={connectionId}
@@ -689,6 +717,15 @@ function BrowserSession({
       )}
     </div>
   );
+}
+
+function parseAggs(json: string): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(json);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

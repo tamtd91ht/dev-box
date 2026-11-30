@@ -75,9 +75,11 @@ export interface AggsResultProps {
   /** JSON của `aggregations` (compact, từ server). */
   json: string;
   truncated: boolean;
+  /** Có thì card agg cấp ngoài cùng có nút ⬇ xuất riêng agg đó ra Excel. */
+  onExport?: (name: string) => void;
 }
 
-export default function AggsResult({ json, truncated }: AggsResultProps) {
+export default function AggsResult({ json, truncated, onExport }: AggsResultProps) {
   const parsed = useMemo<Record<string, AggNode> | null>(() => {
     try {
       const v: unknown = JSON.parse(json);
@@ -93,13 +95,13 @@ export default function AggsResult({ json, truncated }: AggsResultProps) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       {truncated && <span className="badge" style={{ color: 'var(--err)' }}>kết quả aggs quá dài — đã bị cắt bớt</span>}
       {Object.entries(parsed).map(([name, node]) => (
-        <AggCard key={name} name={name} node={node} />
+        <AggCard key={name} name={name} node={node} onExport={onExport} />
       ))}
     </div>
   );
 }
 
-function AggCard({ name, node }: { name: string; node: AggNode }) {
+function AggCard({ name, node, onExport }: { name: string; node: AggNode; onExport?: (name: string) => void }) {
   const [open, setOpen] = useState(true);
   const [raw, setRaw] = useState(false);
   const buckets = toBuckets(node);
@@ -128,6 +130,13 @@ function AggCard({ name, node }: { name: string; node: AggNode }) {
           title="Copy JSON"
           onClick={(e) => { e.stopPropagation(); void navigator.clipboard?.writeText(JSON.stringify(node, null, 2)); }}
         >⧉</button>
+        {onExport && (
+          <button
+            className="chip-btn"
+            title={`Xuất riêng agg "${name}" ra Excel`}
+            onClick={(e) => { e.stopPropagation(); onExport(name); }}
+          >⬇</button>
+        )}
       </div>
       {open && (raw
         ? <pre className="code es-doc-body">{JSON.stringify(node, null, 2)}</pre>

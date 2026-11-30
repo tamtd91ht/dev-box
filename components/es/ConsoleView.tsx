@@ -28,6 +28,8 @@ import type { editor as MonacoEditorNs, Position as MonacoPosition } from 'monac
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   esConsole,
+  searchEs,
+  deriveEsFieldNames,
   listEsIndices,
   esMapping,
   fmtCount,
@@ -62,6 +64,9 @@ import { defineEsThemes, useEsTheme, ES_MONO } from './esMonaco';
 import ConsoleGripBar from './ConsoleGrip';
 import ConfirmRunModal from './ConfirmRunModal';
 import ResultBox, { ExpandButton, useResultExpand } from '../ResultBox';
+import ExportModal from './ExportModal';
+import AggsExportModal from './AggsExportModal';
+import { aggsOfResponse } from '@/lib/esAggsFlatten';
 
 const LANG = 'es-console';
 
@@ -119,6 +124,54 @@ const INDEX_ENDPOINTS: [string, string][] = [
   ['_update_by_query', 'sửa hàng loạt theo query'],
   ['_delete_by_query', 'xoá hàng loạt theo query'],
 ];
+
+/**
+ * Lệnh vừa chạy có phải `_search` xuất được không — và xuất được gì. Chỉ response OK của GET/POST
+ * `<index>/_search` (hoặc `_search` toàn cụm). Response bị cắt bớt thì không parse được: tổng số khớp không biết,
+ * còn có aggs hay không thì đoán theo body đã gửi (bản aggs đầy đủ sẽ được lấy lại lúc xuất).
+ */
+interface SearchExportInfo {
+  index: string;
+  body: string;
+  /** null = không biết (response bị cắt). */
+  total: number | null;
+  /** aggs parse được từ response; null khi không có hoặc response bị cắt. */
+  aggs: Record<string, unknown> | null;
+  hasAggs: boolean;
+  aggCount: number | null;
+  /** Vài hit đầu — nguồn gợi ý tên cột. */
+  hits: { json: string; truncated: boolean }[];
+}
+
+function searchExportInfo(r: EsConsoleResult | null, body: string): SearchExportInfo | null {
+  if (!r || !r.ok || (r.method !== 'GET' && r.method !== 'POST')) return null;
+  const pathname = r.path.replace(/^\//, '').split('?')[0].replace(/\/$/, '');
+  const m = /^(?:([^_/][^/]*)\/)?_search$/.exec(pathname);
+  if (!m) return null;
+  const index = m[1] ? decodeURIComponent(m[1]) : '_all';
+
+  let total: number | null = null;
+  let hits: SearchExportInfo['hits'] = [];
+  if (!r.truncated) {
+    try {
+      const v = JSON.parse(r.json) as { hits?: { total?: number | { value?: number }; hits?: { _id: string; _source?: object }[] } };
+      const t = v.hits?.total;
+      total = typeof t === 'number' ? t : Number(t?.value ?? 0);
+      hits = (v.hits?.hits ?? []).slice(0, 25).map((h) => ({ json: JSON.stringify({ _id: h._id, ...(h._source ?? {}) }), truncated: false }));
+    } catch { /* để null */ }
+  }
+  const aggs = r.truncated ? null : aggsOfResponse(r.json);
+  let bodyHasAggs = false;
+  try {
+    const b = JSON.parse(body || '{}') as Record<string, unknown>;
+    bodyHasAggs = !!(b.aggs ?? b.aggregations);
+  } catch { /* body hỏng thì ES đã báo lỗi, không tới đây */ }
+  return {
+    index, body, total, aggs, hits,
+    hasAggs: !!aggs || (r.truncated && bodyHasAggs),
+    aggCount: aggs ? Object.keys(aggs).length : null,
+  };
+}
 
 /** Tên index trong đường dẫn (null nếu lệnh không nhắm vào index nào). */
 function pathIndex(p: string): string | null {
@@ -280,6 +333,11 @@ export default function ConsoleView({ connection }: ConsoleViewProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<EsConsoleResult | null>(null);
+  /** Body của lệnh SINH RA `result` — ô soạn có thể đã sửa sau đó, xuất phải theo đúng lệnh đã chạy. */
+  const [ranBody, setRanBody] = useState('');
+  const [exportMenu, setExportMenu] = useState(false);
+  const [exporting, setExporting] = useState<'docs' | 'aggs' | null>(null);
+  const [exportNote, setExportNote] = useState<string | null>(null);
   const [history, setHistory] = useState<EsConsoleHistoryEntry[]>([]);
   // Mặc định ĐÓNG: cột lịch sử trống chiếm chỗ của editor/kết quả, mở khi cần.
   const [histOpen, setHistOpen] = useState(false);
@@ -376,6 +434,8 @@ export default function ConsoleView({ connection }: ConsoleViewProps) {
         method: req.method, path: req.path, body: req.body, confirmed,
       });
       setResult(r);
+      setRanBody(req.body ?? '');
+      setExportMenu(false);
       setPending(null);
       setHistory(pushEsConsoleHistory({
         method: r.method, path: r.path, body: req.body,
@@ -453,6 +513,28 @@ export default function ConsoleView({ connection }: ConsoleViewProps) {
   }, []);
 
   const statusTone = !result ? '' : result.ok ? 'var(--ok)' : 'var(--err)';
+  const exp = useMemo(() => searchExportInfo(result, ranBody), [result, ranBody]);
+  const canDocs = !!exp && exp.total !== 0;
+  const canAggs = !!exp?.hasAggs;
+
+  // Đóng menu Export khi bấm ra ngoài / Esc.
+  useEffect(() => {
+    if (!exportMenu) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
+      if (e.type === 'mousedown' && (e.target as Element).closest?.('.es-con-export')) return;
+      setExportMenu(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close); };
+  }, [exportMenu]);
+
+  const doneExport = (what: string) => (rows: number, filename: string) => {
+    setExporting(null);
+    setExportNote(`Đã xuất ${rows.toLocaleString('en-US')} dòng ${what} → ${filename}`);
+    setTimeout(() => setExportNote(null), 5000);
+  };
   // `_cat/*` trả text thuần, response quá dài thì bị cắt giữa chừng — cả hai
   // đều không phải JSON hợp lệ, mở bằng language json là dính gạch đỏ vô cớ.
   const respLang = result && !result.truncated && /^\s*[{[]/.test(result.json) ? 'json' : 'plaintext';
@@ -551,8 +633,37 @@ export default function ConsoleView({ connection }: ConsoleViewProps) {
               {result.truncated && <span className="badge" style={{ color: 'var(--err)' }}>đã cắt bớt</span>}
               <button className="chip-btn" title="Copy response"
                 onClick={() => void navigator.clipboard?.writeText(result.json)}>⧉</button>
+              {exp && (canDocs || canAggs) && (
+                <div className="es-con-export" style={{ position: 'relative' }}>
+                  {/* Mỗi lần xuất MỘT thứ: có cả hai thì mở menu chọn, chỉ có một thì bấm là mở luôn hộp thoại. */}
+                  <button className="chip-btn" disabled={busy}
+                    title={canDocs && canAggs
+                      ? 'Xuất kết quả query HOẶC aggregations ra .xlsx'
+                      : canDocs ? 'Xuất toàn bộ document khớp query ra .xlsx' : 'Xuất aggregations ra .xlsx'}
+                    onClick={() => {
+                      if (canDocs && canAggs) setExportMenu((v) => !v);
+                      else setExporting(canDocs ? 'docs' : 'aggs');
+                    }}
+                  >⬇ {canDocs && canAggs ? 'Export ▾' : canDocs ? 'Export document' : 'Export aggs'}</button>
+                  {exportMenu && (
+                    <div className="es-menu-pop" role="menu" style={{ minWidth: 250 }}>
+                      <button className="es-menu-item" role="menuitem"
+                        onClick={() => { setExportMenu(false); setExporting('docs'); }}>
+                        📄 Kết quả query
+                        <small>{exp.total !== null ? `${fmtCount(exp.total)} document khớp` : 'toàn bộ document khớp'} · chọn cột</small>
+                      </button>
+                      <button className="es-menu-item" role="menuitem"
+                        onClick={() => { setExportMenu(false); setExporting('aggs'); }}>
+                        Σ Aggregations
+                        <small>{exp.aggCount !== null ? `${exp.aggCount} agg` : 'aggs'} · gộp ô theo nhóm, 1 sheet</small>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
+          {exportNote && <span className="badge" style={{ color: 'var(--ok)' }}>{exportNote}</span>}
         </div>
         <div className="es-con-editor">
           {error ? (
@@ -624,6 +735,41 @@ export default function ConsoleView({ connection }: ConsoleViewProps) {
 
       {split.mid && <ConsoleGripBar {...split.mid} step={4} />}
       {split.hist && <ConsoleGripBar {...split.hist} step={16} />}
+
+      {exporting === 'docs' && exp && (
+        <ExportModal
+          connectionId={connection.id}
+          index={exp.index}
+          // Body NGUYÊN của lệnh đã chạy: server tự bỏ aggs, đè _source/size/sort khi mở scroll.
+          body={exp.body}
+          querySummary={exp.body.trim() ? `body của lệnh ${result?.method} ${result?.path}` : 'match_all'}
+          fieldSuggestions={(() => {
+            const mapped = fieldCache.current.get(exp.index) ?? [];
+            return [
+              ...mapped.map((f) => ({ value: f.path, hint: f.type })),
+              ...[...new Set(['_id', ...deriveEsFieldNames(exp.hits)])].filter((p) => !mapped.some((f) => f.path === p)),
+            ];
+          })()}
+          defaultTitle={exp.index}
+          onClose={() => setExporting(null)}
+          onDone={doneExport('document')}
+        />
+      )}
+      {exporting === 'aggs' && exp && (
+        <AggsExportModal
+          target={exp.index}
+          aggs={exp.aggs}
+          // Response bị cắt bớt → chạy lại đúng body đó, chỉ lấy aggs, không cắt.
+          loadFull={async () => {
+            const r = await searchEs(connection.id, exp.index, { body: exp.body, aggsFull: true });
+            const a = r.aggs ? aggsOfResponse(`{"aggregations":${r.aggs.json}}`) : null;
+            if (!a) throw new Error('Lệnh không trả về aggregations');
+            return a;
+          }}
+          onClose={() => setExporting(null)}
+          onDone={doneExport('aggs')}
+        />
+      )}
 
       {pending && current && (
         <ConfirmRunModal

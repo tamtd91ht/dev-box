@@ -175,6 +175,8 @@ export interface EsSearchParams {
   /** Con trỏ search_after (mảng giá trị sort của hit cuối trang trước).
    *  Có nó thì `from` bị bỏ qua — xem EsSearchInput ở lib/esClient. */
   searchAfter?: unknown[];
+  /** Chỉ lấy aggs, KHÔNG cắt bớt — đường xuất aggregations ra Excel. */
+  aggsFull?: boolean;
 }
 
 export function searchEs(connectionId: string, index: string, p: EsSearchParams): Promise<EsSearchResult> {

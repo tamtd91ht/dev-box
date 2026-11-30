@@ -117,6 +117,7 @@ export async function POST(req: NextRequest) {
           size: body.size,
           from: body.from,
           searchAfter: body.searchAfter,
+          aggsFull: body.aggsFull,
         });
         break;
       case 'scroll': {

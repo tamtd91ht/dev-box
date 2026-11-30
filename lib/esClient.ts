@@ -187,6 +187,16 @@ function toWire(doc: unknown): { json: string; truncated: boolean } {
   return { json: json.slice(0, DOC_JSON_CAP), truncated: true };
 }
 
+/** Trần aggs khi xuất — rộng hơn DOC_JSON_CAP nhiều, nhưng vẫn chặn một agg khổng lồ làm treo trình duyệt. */
+const AGGS_FULL_CAP = 30_000_000;
+function aggsWire(aggs: unknown): { json: string; truncated: boolean } {
+  const json = JSON.stringify(aggs);
+  if (json.length > AGGS_FULL_CAP) {
+    throw new Error(`kết quả aggs quá lớn để xuất (${Math.round(json.length / 1e6)} MB) — giảm size của agg rồi thử lại`);
+  }
+  return { json, truncated: false };
+}
+
 // ── Probes ────────────────────────────────────────────────────────────────────
 
 export interface EsTestResult {
@@ -364,6 +374,11 @@ export interface EsSearchInput {
    * gì làm con trỏ.
    */
   searchAfter?: unknown;
+  /**
+   * Xuất aggregations: chỉ lấy aggs (size 0, bỏ from/sort/search_after) và trả `aggs` KHÔNG bị cắt ở
+   * DOC_JSON_CAP — bản hiển thị bị cắt thì không parse được để dựng Excel. Vẫn có trần riêng (AGGS_FULL_CAP).
+   */
+  aggsFull?: unknown;
 }
 
 export interface EsSearchResult {
@@ -456,7 +471,15 @@ export async function search(conn: EsConnection, index: string, input: EsSearchI
   // Có con trỏ thì đi bằng search_after và BỎ HẲN `from`: ES từ chối request có
   // cả hai. Đổi lại không còn bị chặn bởi result window 10.000 — đó chính là lý
   // do export dùng đường này.
-  const after = parseSearchAfter(input.searchAfter);
+  const aggsFull = input.aggsFull === true;
+  if (aggsFull) {
+    if (!body.aggs && !body.aggregations) throw new Error('body không có aggs để xuất');
+    body.size = 0;
+    delete body.sort;
+    delete body.from;
+    delete body.search_after;
+  }
+  const after = aggsFull ? undefined : parseSearchAfter(input.searchAfter);
   let from = 0;
   if (after) {
     if (!body.sort) throw new Error('search_after cần có sort trong body (không sort thì không có con trỏ).');
@@ -495,7 +518,7 @@ export async function search(conn: EsConnection, index: string, input: EsSearchI
   const lastSort = Array.isArray(tail) ? tail : null;
   return {
     docs, total, totalRelation, size, from, tookMs,
-    aggs: res.aggregations ? toWire(res.aggregations) : null,
+    aggs: res.aggregations ? (aggsFull ? aggsWire(res.aggregations) : toWire(res.aggregations)) : null,
     lastSort,
   };
 }

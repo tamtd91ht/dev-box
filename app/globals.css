@@ -12872,3 +12872,29 @@ textarea.aic-sk-desc { min-height: 56px; font-family: inherit; font-size: 13px; 
 .aic-sk-row .input { flex: 1; min-width: 0; }
 .aic-sk-here { margin-left: 8px; padding: 0 6px; border-radius: 999px; font-size: 11px; line-height: 16px; font-weight: 500; color: var(--ok, #16a34a); border: 1px solid currentColor; vertical-align: 1px; }
 .aic-sk-desc-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── ES: hộp thoại xuất aggregations (components/es/AggsExportModal) ─────── */
+.aggx-pick { padding: 4px 8px; border: 1px solid var(--glass-brd); border-radius: 8px; }
+.aggx-seg { display: inline-flex; border: 1px solid var(--glass-brd); border-radius: 10px; overflow: hidden; align-self: flex-start; }
+.aggx-seg button {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 14px;
+  background: none; border: 0; border-right: 1px solid var(--glass-brd); color: var(--muted); cursor: pointer; text-align: left;
+}
+.aggx-seg button:last-child { border-right: 0; }
+.aggx-seg button strong { font-size: 12.5px; }
+.aggx-seg button small { font-size: 11px; opacity: .85; }
+.aggx-seg button:hover { background: var(--glass-2); color: var(--text); }
+.aggx-seg button.on { background: var(--accent-solid); color: #fff; }
+.aggx-block { border: 1px solid var(--glass-brd); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.aggx-block-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.aggx-cols { display: flex; flex-direction: column; gap: 4px; padding: 6px; background: var(--glass-bg); border-radius: 8px; }
+.aggx-col { display: flex; align-items: center; gap: 8px; }
+.aggx-col .input { flex: 1; min-width: 0; padding-top: 4px; padding-bottom: 4px; }
+.aggx-kind { flex: none; width: 118px; font-size: 11px; color: var(--muted); }
+.aggx-kind.key { color: var(--accent); }
+.aggx-preview { overflow: auto; max-height: 320px; border: 1px solid var(--glass-brd); border-radius: 8px; }
+.aggx-table td { border-right: 1px solid var(--glass-brd); }
+.aggx-table td.merged { vertical-align: top; font-weight: 600; background: var(--glass-bg); }
+.es-menu-item:disabled { opacity: .45; cursor: not-allowed; background: none; }
+.es-menu-item small { display: block; font-size: 11px; color: var(--muted); }
+.es-con-export .chip-btn { white-space: nowrap; }
