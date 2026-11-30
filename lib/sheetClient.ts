@@ -19,6 +19,7 @@
 
 import { promises as fs } from 'fs';
 import ExcelJS from 'exceljs';
+import { readXlsxFile } from './xlsxLoad';
 import Papa from 'papaparse';
 import type { BorderPreset, CellType, SheetOp, SheetOpenResult, SheetSaveResult, StylePatch, WireCell, WireMerge, WireSheet, WireStyle } from './sheet';
 import {
@@ -465,7 +466,7 @@ export async function openFile(rawPath: unknown): Promise<SheetOpenResult> {
 
   const wb = new ExcelJS.Workbook();
   try {
-    await wb.xlsx.readFile(t.abs);
+    await readXlsxFile(wb, t.abs);
   } catch (e) {
     throw new Error(`Không parse được file Excel: ${(e as Error).message}`);
   }
@@ -750,7 +751,7 @@ export async function saveFile(input: SaveSheetInput): Promise<SheetSaveResult> 
     outBuf = encodeCsv(doc);
   } else {
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.readFile(t.abs);
+    await readXlsxFile(wb, t.abs);
     for (const { name, ops } of sheetOps) {
       const ws = wb.getWorksheet(name);
       if (!ws) throw new Error(`Không tìm thấy sheet "${name}" trong file (file đã đổi cấu trúc?).`);

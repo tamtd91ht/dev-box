@@ -12,6 +12,7 @@
 
 import { promises as fs } from 'fs';
 import ExcelJS from 'exceljs';
+import { readXlsxFile } from './xlsxLoad';
 import { pxToColWidth, pxToRowHeight, MAX_COL_PX, MAX_ROW_PX, MIN_COL_PX, MIN_ROW_PX } from './sheet';
 import { OFFICE_ALLOW_WRITE } from './officeFlags';
 import { assertNotStale, atomicWrite } from './officeFiles';
@@ -274,7 +275,7 @@ export async function saveUniverFile(input: SaveUniverInput): Promise<SaveUniver
     const patch = sanitizePatch(input.patch);
     if (patch.sheets.length === 0) throw new Error('Không có thay đổi nào để lưu.');
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.readFile(t.abs);
+    await readXlsxFile(wb, t.abs);
     let formulas = 0;
     for (const sp of patch.sheets) {
       const ws = wb.worksheets[sp.index];

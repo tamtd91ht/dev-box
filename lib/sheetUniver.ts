@@ -17,6 +17,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import ExcelJS from 'exceljs';
+import { readXlsxFile } from './xlsxLoad';
 import { colWidthToPx, rowHeightToPx } from './sheet';
 import { resolveColor, resolveTarget, parseCsv } from './sheetClient';
 
@@ -364,7 +365,7 @@ export async function openUniverFile(rawPath: unknown): Promise<UniverOpenResult
 
   const wb = new ExcelJS.Workbook();
   try {
-    await wb.xlsx.readFile(t.abs);
+    await readXlsxFile(wb, t.abs);
   } catch (e) {
     throw new Error(`Không parse được file Excel: ${(e as Error).message}`);
   }

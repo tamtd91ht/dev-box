@@ -19,6 +19,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import mammoth from 'mammoth';
 import ExcelJS from 'exceljs';
+import { readXlsxFile } from './xlsxLoad';
 import Papa from 'papaparse';
 import yaml from 'js-yaml';
 
@@ -139,7 +140,7 @@ async function readSource(abs: string, ext: string): Promise<SourceContent> {
 
   if (ext === '.xlsx') {
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.readFile(abs);
+    await readXlsxFile(wb, abs);
     const parts: string[] = [];
     const flat: unknown[][] = [];
     wb.eachSheet((ws) => {

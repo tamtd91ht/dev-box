@@ -7,6 +7,7 @@
 
 import mammoth from 'mammoth';
 import ExcelJS from 'exceljs';
+import { loadXlsx } from './xlsxLoad';
 import WordExtractor from 'word-extractor';
 
 export const FILE_TEXT_EXTS = ['.txt', '.csv', '.doc', '.docx', '.pdf', '.xlsx'] as const;
@@ -54,7 +55,7 @@ async function pdfText(buf: Buffer): Promise<{ text: string; note: string }> {
 
 async function xlsxText(buf: Buffer): Promise<{ text: string; note: string }> {
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buf as unknown as ArrayBuffer);
+  await loadXlsx(wb, buf);
   const parts: string[] = [];
   let cut = 0;
   wb.eachSheet((ws) => {

@@ -6,6 +6,7 @@
 // Chỉ ĐỌC — không ghi gì xuống đĩa.
 
 import ExcelJS from 'exceljs';
+import { loadXlsx } from './xlsxLoad';
 
 export interface SheetLink {
   /** "Handover!I5" */
@@ -26,7 +27,7 @@ export async function xlsxLinks(data: unknown, prefer?: unknown): Promise<{ link
   const buf = Buffer.from(data, 'base64');
   if (buf.length > MAX_BYTES) throw new Error(`Bảng tính lớn hơn ${MAX_BYTES / 1024 / 1024} MB.`);
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buf as unknown as ArrayBuffer);
+  await loadXlsx(wb, buf);
 
   const want = typeof prefer === 'string' ? prefer.trim() : '';
   const sheets = wb.worksheets.map((w) => w.name);

@@ -12,6 +12,7 @@
 // phải. Không theo đuổi pixel-perfect (border style từng cạnh, theme colors…).
 
 import ExcelJS from 'exceljs';
+import { loadXlsx } from './xlsxLoad';
 
 export interface SheetHtml {
   name: string;
@@ -142,7 +143,7 @@ const PAGE_STYLE = `<style>
 /** Mỗi sheet một trang HTML hoàn chỉnh (panel preview render tab chuyển sheet). */
 export async function xlsxToSheets(buf: Buffer): Promise<SheetHtml[]> {
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buf as unknown as ArrayBuffer);
+  await loadXlsx(wb, buf);
   const out: SheetHtml[] = [];
   for (const ws of wb.worksheets.slice(0, MAX_SHEETS)) {
     out.push({ name: ws.name, html: `${PAGE_STYLE}${sheetToHtml(ws)}` });
