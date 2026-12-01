@@ -72,6 +72,12 @@ double-click icon ngoài Desktop hoặc nhấn nút Windows gõ "VHS DevBox".
   toàn: đọc tin nhắn OFF, theo dõi hạ tầng OFF, cho phép gửi OFF, quy tắc mới luôn chạy thử.
   `lib/automation/README.md`.
 
+- **Ảnh** — chỉnh sửa ảnh: cắt / xoay / đổi cỡ / chỉnh màu (không cần engine) và công cụ AI qua ComfyUI chạy
+  ngầm (xoá vật thể, tách nền, làm nét, vẽ lại vùng chọn, hài hoà, bấm-chọn vật thể, sửa theo câu lệnh).
+  Engine nằm trong `data/comfyui`, chỉ bật khi bấm chạy; cài bằng nút trong tab hoặc `npm run image:setup`.
+  Mỗi máy tự dò GPU. **Nhánh GPU chưa chạy thật** — việc tồn đọng ghi ở `CLAUDE.md` và
+  `comfy/GPU-3GB-HANDOFF.md`.
+
 Chi tiết từng tool (giới hạn, lệnh dùng, model an toàn) xem `CHANGELOG.md` — mỗi tính năng có một
 entry mô tả đầy đủ.
 
