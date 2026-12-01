@@ -248,6 +248,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Bấm "Cài thư viện & khởi động lại" không còn làm app mất luôn, không mở lại được.** App chạy chế độ
+  production nên `npm install` của nút Cập nhật kế thừa `NODE_ENV=production` và xoá sạch devDependencies —
+  trong đó có `electron`, chính cái vỏ đang chạy (cùng `typescript`, `tsx`). Giờ lệnh cài gỡ `NODE_ENV` và
+  chạy với `--include=dev`. Máy đã dính: `npm install --include=dev` rồi `node node_modules/electron/install.js`.
 - **Trợ lý đọc Zalo không còn giật mất hội thoại bạn đang xem.** Mỗi tài khoản Zalo chỉ có một khung, nên
   trước đây khi bạn đang xem Zalo mà nhờ trợ lý đọc nhóm khác, khung chat của bạn bị nhảy sang nhóm đó (và
   bị cuộn). Giờ nếu bạn đang nhìn đúng tài khoản Zalo đó thì trợ lý không chuyển hội thoại, không cuộn khung

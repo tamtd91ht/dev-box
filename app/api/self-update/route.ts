@@ -34,12 +34,22 @@ const INSTALL_TIMEOUT_MS = 10 * 60_000;
  * là cách gọn nhất để npm chạy được trên cả hai nền tảng.
  */
 function npmInstall(): Promise<string> {
+  // PHẢI gỡ NODE_ENV: desktop mặc định chạy `next start` nên process này mang
+  // NODE_ENV=production; npm kế thừa nó sẽ `omit=dev` — không những bỏ qua mà
+  // còn PRUNE devDependencies đã cài, trong đó có `electron`: chính cái vỏ đang
+  // chạy. Bấm "Cài thư viện & khởi động lại" xong là app không mở lại được nữa
+  // (đã xảy ra 2026-12-01). `--include=dev` để cờ dòng lệnh thắng luôn cả
+  // omit/production đặt trong .npmrc. Cùng lý do với childEnv() ở api/apps.
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const k of ['NODE_ENV', 'npm_config_omit', 'npm_config_production', 'npm_config_only']) delete env[k];
   return new Promise((resolve, reject) => {
     execFile(
       process.platform === 'win32' ? 'npm.cmd' : 'npm',
-      ['install', '--no-audit', '--no-fund'],
+      ['install', '--include=dev', '--no-audit', '--no-fund'],
       {
         cwd: path.resolve(process.cwd()),
+        // Cast vì Next augment ProcessEnv coi NODE_ENV là bắt buộc — vắng mặt là chủ đích.
+        env: env as NodeJS.ProcessEnv,
         timeout: INSTALL_TIMEOUT_MS,
         maxBuffer: 16 * 1024 * 1024,
         windowsHide: true,
