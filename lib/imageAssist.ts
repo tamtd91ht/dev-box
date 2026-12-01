@@ -56,6 +56,18 @@ async function ask(question: string, attachments: unknown[], signal: AbortSignal
   }
 }
 
+/** Mô tả tiếng Việt → một dòng tiếng Anh cho model sinh ảnh (chúng gần như chỉ
+ *  hiểu tiếng Anh; gõ tiếng Việt thì kết quả lệch hẳn ý). */
+export async function toEnglish(text: string, signal: AbortSignal): Promise<string> {
+  const out = await ask(`Dịch mô tả sau sang tiếng Anh để làm prompt cho model sinh ảnh. Giữ đúng ý, cụ thể, không thêm chi tiết mới. Trả lời CHỈ một dòng tiếng Anh, không ngoặc kép, không giải thích:
+
+${text}`, [], signal);
+  const line = out.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+  const clean = line.replace(/^["'`]+|["'`]+$/g, '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').trim();
+  if (!clean || /[^\x00-\x7f]/.test(clean)) throw new Error('trợ lý không trả về bản dịch dùng được');
+  return clean.slice(0, 1500);
+}
+
 /** Trợ lý xem ảnh + yêu cầu, đề xuất công cụ và tham số. */
 export async function planEdit(doc: string, v: number, wish: string, ready: Record<string, boolean>, signal: AbortSignal): Promise<Plan> {
   const tools = [

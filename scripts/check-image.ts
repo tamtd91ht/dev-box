@@ -153,6 +153,7 @@ async function main(): Promise<void> {
       ['cutout', { ...common, tool: 'cutout', device: 'cpu' }],
       ['upscale ×2', { ...common, tool: 'upscale', device: 'cpu', options: { scale: 2 } }],
       ['upscale ×4', { ...common, tool: 'upscale', device: 'cpu', options: { scale: 4 } }],
+      ['upscale nhanh', { ...common, tool: 'upscale', device: 'cpu', options: { scale: 2, quality: 'fast' } }],
       ['inpaint sd15 (cpu, LCM)', { ...common, tool: 'inpaint', mask: 'devbox/m.png', prompt: 'a cat', device: 'cpu' }],
       ['inpaint sd15 (gpu)', { ...common, tool: 'inpaint', mask: 'devbox/m.png', prompt: 'a cat', device: 'cuda', vramMb: 8000 }],
       ['inpaint qwen (gpu)', { ...common, tool: 'inpaint', mask: 'devbox/m.png', prompt: 'a cat', device: 'cuda', vramMb: 24000, hasEditPack: true }],
@@ -174,10 +175,13 @@ async function main(): Promise<void> {
       const tools: { tool: ToolId; body: Record<string, unknown> }[] = [
         { tool: 'remove', body: { mask } },
         { tool: 'cutout', body: {} },
-        { tool: 'upscale', body: { options: { scale: 2 } } },
+        { tool: 'upscale', body: { options: { scale: 2, quality: 'fast' } } },
         { tool: 'inpaint', body: { mask, prompt: 'a shiny blue glass marble, studio light', options: { seed: 7 } } },
         { tool: 'harmonize', body: { mask, options: { seed: 7, strength: 0.4 } } },
         { tool: 'select', body: { options: { points: [{ x: 450, y: 300 }] } } },
+        // Lần hai: model đã nạp — đây mới là thời gian một cú bấm khi đang dùng.
+        { tool: 'select', body: { options: { points: [{ x: 450, y: 300 }, { x: 100, y: 100, neg: true }] } } },
+        { tool: 'select', body: { options: { text: 'red circle' } } },
         { tool: 'edit', body: { prompt: 'turn the red circle into a green square' } },
       ];
       for (const t of tools) {

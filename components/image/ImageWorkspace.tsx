@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IMAGE_EXT_RE, IMAGE_EXTS, TOOLS, type BasicOp, type DocView, type EngineView, type JobView, type RunOptions, type ToolId, type VersionView } from '@/lib/image';
 import { imageApi, jobMaskUrl, jobPreviewUrl, previewUrl, versionUrl } from '@/lib/imageClient';
-import { planEdit, reviewEdit, type Plan } from '@/lib/imageAssist';
+import { planEdit, reviewEdit, toEnglish, type Plan } from '@/lib/imageAssist';
 import { droppedFiles, isFileDrag } from '@/lib/fileDrop';
 import FolderPicker from '../FolderPicker';
 import EnginePanel from './EnginePanel';
@@ -46,6 +46,9 @@ const ADJ_LABEL: Record<keyof typeof ADJ0, string> = {
 };
 /** Lớp tô vùng vẽ ở cỡ tối đa này (cạnh dài) — server phóng lại đúng cỡ ảnh. */
 const MASK_MAX = 2048;
+/** Ảnh lớn hơn cỡ này được HIỂN THỊ bằng bản thu nhỏ khi đang xem thu nhỏ — nạp
+ *  một PNG 24MP vài chục MB mỗi lần đổi bước là chậm thấy rõ. Xử lý vẫn trên ảnh gốc. */
+const DISPLAY_MAX = 2560;
 const MASK_COLOR = '#ff2d78';
 const LAST_DOC = 'image.lastDoc';
 const PICK_EXTS = IMAGE_EXTS.map((e) => e.slice(1));
@@ -110,6 +113,10 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
   const [bg, setBg] = useState<'transparent' | 'white' | 'black' | 'blur' | 'color'>('transparent');
   const [bgColor, setBgColor] = useState('#f2f2f2');
   const [scale, setScale] = useState<2 | 4>(2);
+  /** null = tự chọn theo máy: CPU dùng model nhanh, GPU dùng model đẹp nhất. */
+  const [quality, setQuality] = useState<'fast' | 'best' | null>(null);
+  const [pickText, setPickText] = useState('');
+  const [translating, setTranslating] = useState(false);
   const [strength, setStrength] = useState(0.4);
   const [keepUnchanged, setKeepUnchanged] = useState(true);
   const [adj, setAdj] = useState(ADJ0);
@@ -138,7 +145,7 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
   const toolState = (id: ToolId) => engine?.tools.find((t) => t.id === id) ?? { id, ready: false, reason: engine ? 'Chưa sẵn sàng.' : 'Đang đọc trạng thái engine…' };
   const usesMask = !!toolDef && toolDef.mask !== 'none';
   const running = !!jobId;
-  const locked = busy || running;
+  const locked = busy || running || translating;
   const mk = cur ? Math.min(1, MASK_MAX / Math.max(cur.w, cur.h)) : 1;
   const mw = cur ? Math.max(1, Math.round(cur.w * mk)) : 1;
   const mh = cur ? Math.max(1, Math.round(cur.h * mk)) : 1;
@@ -332,7 +339,8 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
     return () => { stop = true; if (t) clearTimeout(t); };
   }, [jobId, push, clearMask, loadMask]);
 
-  const runActive = () => {
+  const upQuality: 'fast' | 'best' = quality ?? (engine?.device === 'cuda' ? 'best' : 'fast');
+  const runActive = async () => {
     if (!toolDef || !cur) return;
     const st = toolState(toolDef.id);
     if (!st.ready) { setShowEngine(true); return; }
@@ -341,10 +349,27 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
     if (toolDef.prompt === 'required' && !prompt.trim()) { setErr('Hãy mô tả điều muốn có.'); return; }
     const options: RunOptions = {};
     if (toolDef.id === 'cutout') options.background = bg === 'color' ? bgColor : bg;
-    if (toolDef.id === 'upscale') options.scale = scale;
+    if (toolDef.id === 'upscale') { options.scale = scale; options.quality = upQuality; }
     if (toolDef.id === 'harmonize') options.strength = strength;
     if (toolDef.id === 'edit') options.keepUnchanged = keepUnchanged;
-    void start(toolDef.id, cur.v, { mask, prompt: toolDef.prompt === 'none' ? undefined : prompt, options });
+    let text = prompt.trim();
+    // Mô tả có chữ ngoài ASCII (tiếng Việt…) → nhờ trợ lý dịch sang tiếng Anh
+    // trước; ô mô tả được thay bằng bản dịch để người dùng thấy model nhận gì.
+    if (toolDef.prompt !== 'none' && /[^\x00-\x7f]/.test(text)) {
+      setErr(null); setNote(null); setTranslating(true);
+      const ac = new AbortController();
+      assistAbort.current = ac;
+      try {
+        text = await toEnglish(text, ac.signal);
+        setPrompt(text);
+      } catch (e) {
+        setTranslating(false);
+        setErr(`Không dịch được mô tả sang tiếng Anh (${(e as Error).message}) — hãy viết mô tả bằng tiếng Anh rồi chạy lại.`);
+        return;
+      }
+      setTranslating(false);
+    }
+    void start(toolDef.id, cur.v, { mask, prompt: toolDef.prompt === 'none' ? undefined : text, options });
   };
 
   /** Chạy lại lượt AI vừa rồi trên CÙNG ảnh nguồn để lấy một kết quả khác. */
@@ -458,6 +483,9 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
 
   // ── con trỏ trên ảnh ───────────────────────────────────────────────────────
   const painting = usesMask && !pickMode && !locked;
+  /** Kéo để di chuyển ảnh: khi con trỏ không bận tô / cắt / bấm-chọn, hoặc bằng nút giữa. */
+  const canPan = !painting && active !== 'crop' && !(usesMask && pickMode);
+  const pan = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
   const moveCursor = (e: React.PointerEvent) => {
     const el = cursorRef.current, st = stageRef.current;
     if (!el || !st) return;
@@ -468,7 +496,15 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
   };
 
   const onDown = (e: React.PointerEvent) => {
-    if (!cur || e.button !== 0) return;
+    if (!cur) return;
+    const stage = stageRef.current;
+    if (stage && (e.button === 1 || (e.button === 0 && canPan))) {
+      e.preventDefault();
+      pan.current = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (e.button !== 0) return;
     const p = toImage(e);
     if (active === 'crop' && crop && !locked) {
       const h = (e.target as HTMLElement).dataset.h;
@@ -490,6 +526,11 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
     }
   };
   const onMove = (e: React.PointerEvent) => {
+    if (pan.current && stageRef.current) {
+      stageRef.current.scrollLeft = pan.current.sl - (e.clientX - pan.current.x);
+      stageRef.current.scrollTop = pan.current.st - (e.clientY - pan.current.y);
+      return;
+    }
     if (painting) moveCursor(e);
     if (!cur) return;
     const p = toImage(e);
@@ -501,7 +542,7 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
       draw.current.last = p;
     }
   };
-  const onUp = () => { draw.current = null; cropDrag.current = null; };
+  const onUp = () => { draw.current = null; cropDrag.current = null; pan.current = null; };
 
   // ── trợ lý ─────────────────────────────────────────────────────────────────
   const askPlan = () => {
@@ -537,7 +578,11 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
 
   // ── hiển thị ───────────────────────────────────────────────────────────────
   const shown = comparing && hist.idx > 0 ? hist.list[hist.idx - 1] : cur;
-  const src = doc && shown ? (adjUrl && !comparing ? adjUrl : versionUrl(doc.id, shown.v)) : null;
+  const shownMax = shown ? Math.max(shown.w, shown.h) : 0;
+  const light = shownMax > DISPLAY_MAX && shownMax * zoom <= DISPLAY_MAX;
+  const src = doc && shown
+    ? (adjUrl && !comparing ? adjUrl : light ? previewUrl(doc.id, shown.v, DISPLAY_MAX) : versionUrl(doc.id, shown.v))
+    : null;
   const engineChip = useMemo(() => {
     if (!engine) return { text: 'Engine…', cls: '' };
     const dev = engine.device === 'cuda' && engine.gpu ? `GPU · ${engine.gpu.name.replace(/^NVIDIA\s+/i, '').replace(/GeForce\s+/i, '')}` : 'CPU';
@@ -636,7 +681,7 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
             </div>
           ) : (
             <>
-              <div className={`ie-box${cur.alpha ? ' alpha' : ''}${painting ? ' paint' : ''}${pickMode && usesMask ? ' pick' : ''}`} ref={boxRef}
+              <div className={`ie-box${cur.alpha ? ' alpha' : ''}${painting ? ' paint' : ''}${pickMode && usesMask ? ' pick' : ''}${canPan ? ' pan' : ''}`} ref={boxRef}
                 style={{ width: Math.round(shown!.w * zoom), height: Math.round(shown!.h * zoom) }}
                 onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
                 onPointerLeave={() => { if (cursorRef.current) cursorRef.current.style.transform = 'translate(-9999px,-9999px)'; }}>
@@ -831,7 +876,18 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
                       <input type="range" min={4} max={Math.max(200, Math.round(Math.max(cur.w, cur.h) / 4))} value={brush} onChange={(e) => setBrush(Number(e.target.value))} />
                     </label>
                   )}
-                  {pickMode && <p className="ie-muted">Bấm vào vật thể. Alt + bấm = bỏ phần đó ra. Mỗi cú bấm chạy lại model nên mất vài giây.</p>}
+                  {pickMode && (
+                    <>
+                      <p className="ie-muted">Bấm vào vật thể (Alt + bấm = bỏ phần đó ra), hoặc gõ tên nó bằng tiếng Anh.{engine?.device === 'cpu' ? ' Trên CPU mỗi lần chọn mất chừng một phút.' : ''}</p>
+                      <div className="ie-pickrow">
+                        <input className="input" value={pickText} placeholder="vd: dog, red car, person" spellCheck={false}
+                          onChange={(e) => setPickText(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter' && pickText.trim() && !locked) void start('select', cur.v, { options: { text: pickText.trim() } }, 'select'); }} />
+                        <button className="ghost sm" disabled={locked || !pickText.trim()}
+                          onClick={() => void start('select', cur.v, { options: { text: pickText.trim() } }, 'select')}>Tìm</button>
+                      </div>
+                    </>
+                  )}
                   {toolDef.mask === 'optional' && <p className="ie-muted">Không tô = sửa cả ảnh. Tô = chỉ sửa trong vùng tô.</p>}
                   {toolDef.id === 'remove' && <p className="ie-muted">Tô trùm cả bóng và viền của vật thể — sót viền thì nó sẽ mọc lại.</p>}
                 </>
@@ -841,7 +897,7 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
                 <label className="ie-field">
                   <span>Mô tả {toolDef.prompt === 'optional' && <i className="ie-muted">(tuỳ chọn)</i>}</span>
                   <textarea className="input" rows={3} value={prompt} placeholder={toolDef.promptHint} onChange={(e) => setPrompt(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runActive(); }} />
+                    onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void runActive(); }} />
                   <i className="ie-muted">Model hiểu tiếng Anh tốt nhất. Ctrl+Enter để chạy.</i>
                 </label>
               )}
@@ -863,7 +919,11 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
                   <div className="ie-chips">
                     {([2, 4] as const).map((k) => <button key={k} className={`ie-chipbtn${scale === k ? ' on' : ''}`} onClick={() => setScale(k)}>×{k}</button>)}
                   </div>
-                  <p className="ie-muted">Kết quả {cur.w * scale}×{cur.h * scale}.{engine?.device === 'cpu' ? ' Trên CPU mất chừng 4–5 phút cho mỗi megapixel ảnh gốc.' : ''}</p>
+                  <div className="ie-chips">
+                    <button className={`ie-chipbtn${upQuality === 'fast' ? ' on' : ''}`} onClick={() => setQuality('fast')} title="Model gọn — hợp máy không có GPU">Nhanh</button>
+                    <button className={`ie-chipbtn${upQuality === 'best' ? ' on' : ''}`} onClick={() => setQuality('best')} title="Real-ESRGAN đầy đủ — chi tiết tốt hơn, chậm hơn nhiều trên CPU">Đẹp nhất</button>
+                  </div>
+                  <p className="ie-muted">Kết quả {cur.w * scale}×{cur.h * scale}.{engine?.device === 'cpu' && upQuality === 'best' ? ' Trên CPU, mức Đẹp nhất mất chừng 4–5 phút cho mỗi megapixel ảnh gốc.' : ''}</p>
                 </div>
               )}
 
@@ -882,8 +942,8 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
                 </label>
               )}
 
-              <button className="ie-cta ie-run" disabled={locked} onClick={runActive}>
-                {st.ready ? (engine?.phase === 'running' ? `Chạy ${toolDef.label.toLowerCase()}` : `Chạy ${toolDef.label.toLowerCase()} (bật engine)`) : 'Cần thiết lập engine'}
+              <button className="ie-cta ie-run" disabled={locked} onClick={() => void runActive()}>
+                {translating ? 'Đang dịch mô tả sang tiếng Anh…' : st.ready ? (engine?.phase === 'running' ? `Chạy ${toolDef.label.toLowerCase()}` : `Chạy ${toolDef.label.toLowerCase()} (bật engine)`) : 'Cần thiết lập engine'}
               </button>
             </section>
           )}

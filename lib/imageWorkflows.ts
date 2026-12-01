@@ -108,7 +108,7 @@ function cutout(b: Builder, i: BuildInput): Graph {
 
 function upscale(b: Builder, i: BuildInput): Graph {
   const img = b.add('LoadImage', { image: i.image });
-  const model = b.add('UpscaleModelLoader', { model_name: MODELS.esrgan.file });
+  const model = b.add('UpscaleModelLoader', { model_name: (i.options.quality === 'fast' ? MODELS.esrganFast : MODELS.esrgan).file });
   let out = b.add('ImageUpscaleWithModel', { upscale_model: o(model), image: o(img) }, 'Dựng lại chi tiết');
   // Model chỉ có ×4; ×2 = ×4 rồi thu một nửa (nét hơn hẳn phóng ×2 thường).
   if (i.options.scale !== 4) out = b.add('ImageScaleBy', { image: o(out), upscale_method: 'lanczos', scale_by: 0.5 }, 'Thu về ×2');
@@ -218,7 +218,9 @@ function select(b: Builder, i: BuildInput): Graph {
   const pts = (i.options.points ?? []).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y), neg: !!p.neg }));
   const text = (i.options.text ?? '').trim();
   const inputs: Record<string, Input> = {
-    model: o(ckpt, 0), image: o(img), threshold: 0.5, refine_iterations: 2, individual_masks: false,
+    // Mỗi vòng tinh chỉnh là một lượt chạy lại CẢ model trên ảnh (~40s trên CPU):
+    // CPU chỉ chạy một lượt, GPU thừa sức chạy hai cho mép sạch hơn.
+    model: o(ckpt, 0), image: o(img), threshold: 0.5, refine_iterations: i.device === 'cuda' ? 2 : 1, individual_masks: false,
   };
   const posPts = pts.filter((p) => !p.neg).map(({ x, y }) => ({ x, y }));
   const negPts = pts.filter((p) => p.neg).map(({ x, y }) => ({ x, y }));

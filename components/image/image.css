@@ -190,3 +190,8 @@
   display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 9px; background: var(--glass-2);
   font-size: 12px; line-height: 17px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+
+.ie-box.pan { cursor: grab; }
+.ie-box.pan:active { cursor: grabbing; }
+.ie-pickrow { display: flex; gap: 6px; }
+.ie-pickrow .input { flex: 1; min-width: 0; height: 30px; font-size: 12.5px; }

@@ -21,7 +21,8 @@ import {
   IMAGE_EXT_RE, MAX_PIXELS, MAX_UPLOAD_BYTES, TOOLS,
   type BasicOp, type DocView, type JobStatus, type JobView, type RunOptions, type ToolId, type VersionView,
 } from './image';
-import { ensureRunning, hardware, hold, packReady, toolState } from './imageEngine';
+import { ENGINE_DIR, ensureRunning, hardware, hold, packReady, toolState } from './imageEngine';
+import { useQwen } from './imageWorkflows';
 import { buildGraph, type Graph } from './imageWorkflows';
 import { atomicWrite } from './officeFiles';
 
@@ -278,7 +279,7 @@ interface Job {
   base: string | null;
 }
 
-interface JobStore { jobs: Map<string, Job>; tail: Promise<void> }
+interface JobStore { jobs: Map<string, Job>; tail: Promise<void>; lastFamily?: string }
 const g = globalThis as typeof globalThis & { __imageJobs?: JobStore };
 const jobs = (): JobStore => (g.__imageJobs ??= { jobs: new Map(), tail: Promise.resolve() });
 
@@ -358,11 +359,22 @@ export function runCancel(id: unknown): void {
   const job = needJob(id);
   if (job.endedAt) return;
   job.cancel = true;
-  if (job.status === 'queued') { finish(job, 'cancelled', null); return; }
+  // Đang chờ lượt, hoặc đang chờ engine khởi động (nửa phút): chưa có gì chạy
+  // trong engine để ngắt → báo huỷ NGAY, execute() thấy cờ cancel sẽ tự dừng.
+  if (job.status === 'queued' || job.status === 'starting') { finish(job, 'cancelled', null); return; }
   if (job.base) void fetch(`${job.base}/interrupt`, { method: 'POST', signal: AbortSignal.timeout(5000) }).catch(() => {});
 }
 
 // ── Nói chuyện với engine ────────────────────────────────────────────────────
+
+/** File đã upload cho job `tag` nằm ở input/devbox của engine — xoá khi job xong
+ *  (engine không tự dọn thư mục input; để lại là phình dần theo từng lượt chạy). */
+async function dropUploads(tag: string): Promise<void> {
+  const dir = path.join(ENGINE_DIR, 'input', 'devbox');
+  for (const f of await fs.readdir(dir).catch(() => [] as string[])) {
+    if (f.startsWith(tag)) await fs.rm(path.join(dir, f), { force: true }).catch(() => {});
+  }
+}
 
 async function upload(base: string, data: Buffer, name: string): Promise<string> {
   const form = new FormData();
@@ -549,7 +561,12 @@ function dilate(src: Buffer, w: number, h: number, r: number): Buffer {
   for (let y = 0; y < h; y++) {
     const row = y * w;
     let until = -1; // cột cuối cùng còn nằm trong tầm của một pixel trắng đã gặp
-    for (let x = 0; x < w; x++) if (src[row + x]) { const from = Math.max(until + 1, x - r); until = Math.min(w - 1, x + r); tmp.fill(255, row + from, row + until + 1); }
+    for (let x = 0; x < w; x++) {
+      if (!src[row + x]) continue;
+      const from = Math.max(until + 1, x - r);
+      until = Math.min(w - 1, x + r);
+      tmp.fill(255, row + from, row + until + 1);
+    }
   }
   for (let x = 0; x < w; x++) {
     let until = -1;
@@ -576,11 +593,26 @@ async function execute(job: Job): Promise<void> {
     const { ver, file } = await versionOf(job.doc, job.v);
     const base = await ensureRunning();
     job.base = base;
+    const { device, gpu } = hardware();
+    const hasEditPack = packReady('edit');
+    // Trên CPU, "VRAM" của engine chính là RAM máy và nó tưởng còn rất nhiều,
+    // nên giữ nguyên model của công cụ trước khi nạp model công cụ sau → hết
+    // RAM. Đổi sang họ model khác thì bảo nó nhả hết TRƯỚC khi chạy.
+    const family = job.tool === 'remove' ? 'lama' : job.tool === 'cutout' ? 'birefnet' : job.tool === 'upscale' ? `esrgan-${job.options.quality ?? 'best'}`
+      : job.tool === 'select' ? 'sam' : job.tool === 'edit' || useQwen({ device, hasEditPack }) ? 'qwen' : 'sd15';
+    const js = jobs();
+    if (device === 'cpu' && js.lastFamily && js.lastFamily !== family) {
+      job.stage = 'Giải phóng model của công cụ trước';
+      await fetch(`${base}/free`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ unload_models: true, free_memory: true }), signal: AbortSignal.timeout(15_000),
+      }).catch(() => {});
+    }
+    js.lastFamily = family;
     if (job.cancel) throw new Error('__cancelled');
     job.status = 'running';
     job.stage = 'Chuẩn bị ảnh';
 
-    const { device, gpu } = hardware();
     const src = sharp(file, { limitInputPixels: MAX_PIXELS });
     // Bóc RGB ra buffer thô MỘT lần rồi dựng mọi pipeline từ đó. Không dùng
     // `src.removeAlpha().joinChannel(...)` trong cùng pipeline: sharp chạy các
@@ -588,7 +620,7 @@ async function execute(job: Job): Promise<void> {
     const rgbRaw = await src.clone().removeAlpha().raw().toBuffer();
     const rgb = () => sharp(rgbRaw, { raw: { width: ver.w, height: ver.h, channels: 3 } });
     const alpha = ver.alpha ? await src.clone().extractChannel('alpha').toColourspace('b-w').raw().toBuffer() : null;
-    const common = { tool: job.tool, prompt: job.prompt, options: job.options, device, vramMb: gpu?.vramMb ?? 0, hasEditPack: packReady('edit') };
+    const common = { tool: job.tool, prompt: job.prompt, options: job.options, device, vramMb: gpu?.vramMb ?? 0, hasEditPack };
     const tag = job.id;
     let result: Sharp;
 
@@ -674,6 +706,7 @@ async function execute(job: Job): Promise<void> {
     } else finish(job, 'error', msg);
   } finally {
     release();
+    void dropUploads(job.id);
   }
 }
 

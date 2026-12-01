@@ -44,6 +44,12 @@ export const MODELS = {
     file: 'RealESRGAN_x4plus.safetensors', dir: 'upscale_models', bytes: 66_857_836, label: 'Real-ESRGAN ×4 — làm nét', license: 'BSD-3-Clause',
     url: 'https://huggingface.co/Comfy-Org/Real-ESRGAN_repackaged/resolve/main/RealESRGAN_x4plus.safetensors',
   },
+  // Bản NHANH cho máy CPU: mạng "compact" 5 MB, nhanh hơn bản trên hàng chục lần,
+  // chi tiết kém hơn một chút. Bản trên vẫn là lựa chọn "đẹp nhất".
+  esrganFast: {
+    file: 'realesr-general-x4v3.pth', dir: 'upscale_models', bytes: 4_885_111, label: 'Real-ESRGAN general v3 — làm nét nhanh', license: 'BSD-3-Clause',
+    url: 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth',
+  },
   sd15Inpaint: {
     file: 'DreamShaper_8_INPAINTING.inpainting.safetensors', dir: 'checkpoints', bytes: 2_132_703_862,
     label: 'DreamShaper 8 Inpainting (SD 1.5)', license: 'CreativeML OpenRAIL-M',
@@ -100,7 +106,7 @@ export interface PackDef {
 export const EDIT_MIN_VRAM_MB = 10_000;
 
 export const PACKS: PackDef[] = [
-  { id: 'basic', label: 'Cơ bản', desc: 'Xoá vật thể, tách nền, làm nét. Chạy tốt cả trên CPU.', models: ['lama', 'birefnet', 'esrgan'] },
+  { id: 'basic', label: 'Cơ bản', desc: 'Xoá vật thể, tách nền, làm nét. Chạy tốt cả trên CPU.', models: ['lama', 'birefnet', 'esrgan', 'esrganFast'] },
   { id: 'inpaint', label: 'Vẽ lại vùng chọn', desc: 'Tô một vùng rồi mô tả thứ muốn có ở đó; hài hoà vùng ghép.', models: ['sd15Inpaint'], cpuModels: ['sd15InpaintLcm'] },
   { id: 'select', label: 'Chọn vật thể', desc: 'Bấm vào vật thể (hoặc gõ tên) để tự tạo vùng chọn.', models: ['sam3'] },
   {
@@ -156,6 +162,8 @@ export interface RunOptions {
   strength?: number;
   /** upscale: 2 | 4 */
   scale?: 2 | 4;
+  /** upscale: 'fast' = model compact (hợp CPU), 'best' = Real-ESRGAN đầy đủ. */
+  quality?: 'fast' | 'best';
   /** cutout: nền sau khi tách. */
   background?: 'transparent' | 'white' | 'black' | 'blur' | string;
   /** edit: chỉ lấy phần thực sự đổi, phần còn lại giữ pixel gốc. */

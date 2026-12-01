@@ -317,6 +317,8 @@ async function start(): Promise<string> {
     '--extra-model-paths-config', PATHS_YAML,
     ...(device === 'cpu' ? ['--cpu'] : []),
   ];
+  // Ảnh upload của các lượt chạy trước (server chết giữa chừng thì chưa kịp dọn).
+  rmSync(path.join(ENGINE_DIR, 'input', 'devbox'), { recursive: true, force: true });
   pushLog(`Khởi động engine (${device === 'cuda' ? 'GPU' : 'CPU'}, cổng ${port})…`);
   const child = spawn(PY, args, {
     cwd: ENGINE_DIR, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],

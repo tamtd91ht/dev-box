@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tab Ảnh — nhanh hơn, nhẹ hơn, đỡ phải gõ tiếng Anh.**
+  · *Làm nét* có hai mức: **Nhanh** (model gọn 5 MB, mặc định trên máy không GPU — ảnh 0,5 MP từ ~165 giây còn ~11
+  giây) và **Đẹp nhất** (Real-ESRGAN đầy đủ, mặc định trên GPU). Gói "Cơ bản" cần tải thêm 5 MB.
+  · *Bấm chọn* vật thể trên CPU chỉ chạy một lượt model thay vì hai: ~45 giây mỗi lần thay vì ~90; thêm ô **gõ tên
+  vật thể** (tiếng Anh) để chọn mà không cần bấm.
+  · Mô tả viết **tiếng Việt được tự dịch sang tiếng Anh** (nhờ trợ lý) trước khi chạy; ô mô tả đổi thành bản dịch
+  để thấy model nhận gì.
+  · **Kéo để di chuyển ảnh** khi phóng to (hoặc nút chuột giữa); ảnh lớn hơn 2560 px hiển thị bằng bản thu nhỏ khi
+  đang xem thu nhỏ — đổi bước không còn phải nạp lại PNG vài chục MB.
+  · Engine **nhả model của công cụ trước** khi đổi sang công cụ khác trên máy CPU (hết lỗi hết bộ nhớ ở lượt đầu
+  sau khi đổi công cụ), và ảnh tạm gửi cho engine được **xoá sau mỗi lượt** (trước đây dồn mãi trong
+  `data/comfyui/input/devbox`). Bấm Dừng lúc engine đang khởi động thì huỷ ngay.
+  · Đã kiểm trên bản production chạy bằng Electron: sharp, bật engine, mức ưu tiên thấp, tự tắt khi rảnh, trình cài.
+
 - **Tab Ảnh — chỉnh sửa ảnh, có AI (ComfyUI chạy ngầm).** Mở ảnh bằng nút, kéo thả, dán Ctrl+V, hoặc thả lên menu.
   **Cơ bản** (không cần engine): cắt theo tỉ lệ, xoay / lật / nắn nghiêng, đổi cỡ, chỉnh màu có xem trước đúng kết
   quả. **AI**: xoá vật thể (LaMa), tách nền (BiRefNet — nền trong suốt / màu / làm mờ), làm nét ×2 ×4 (Real-ESRGAN),
