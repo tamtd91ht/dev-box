@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tab Ảnh — "Làm giúp" ghép được người từ ảnh khác và thay nền.** Ô Trợ lý có **＋ Ảnh kèm** (hoặc dán ảnh thẳng
+  vào ô yêu cầu): đưa ảnh thứ hai rồi gõ "ghép người này vào bên phải", "lấy ảnh này làm nền"… **Ghép**: engine tách
+  chủ thể khỏi ảnh kèm, đặt đúng chỗ và đúng cỡ theo phối cảnh, lật ngang nếu hướng nhìn ngược, khớp tông nhẹ, thêm
+  bóng tiếp đất — và **không vẽ lại bên trong chủ thể**, nên mặt người giữ nguyên. **Thay nền**: giữ chủ thể, vẽ nền
+  mới theo mô tả hoặc dùng ảnh kèm làm nền. Trợ lý nhận thêm bản ảnh có kẻ lưới toạ độ để chỉ vị trí cho chính xác
+  (không có lưới nó từng đặt người lơ lửng giữa tán cây), và sau khi chạy **tự kiểm kết quả**: chưa đạt mà sửa được
+  thì tự chỉnh kế hoạch và chạy lại một lần. Đo trên GTX 1050 3 GB với ảnh chụp thật 1400×933: ghép người đứng 15 s,
+  ghép cận cảnh có hoà mép 53 s, đổi nền 54 s (chưa kể trợ lý lập kế hoạch 7–16 s). Thử bằng
+  `npm run check:image-auto -- --image=<cảnh> --ref=<ảnh người> --wish="…"`. **Chưa kiểm:** chưa bấm thử nút trong
+  app thật; mới thử 3 ảnh thật; ảnh kèm nhiều người và "lấy ảnh kèm làm nền" chưa chạy thật; nhánh tự chạy lại chưa
+  có lượt nào kích hoạt (trợ lý đều chấm đạt). Còn lỗi nhỏ: viền tóc ngả màu nền cũ, nền vẽ mới hơi mềm.
 - **Tab Ảnh — "Làm giúp": gõ một câu, trợ lý và engine tự sửa ảnh.** Ô Trợ lý có nút **Làm giúp** (Ctrl+Enter):
   trợ lý nhìn ảnh + đọc yêu cầu tiếng Việt, lập tối đa 4 bước (xoá vật thể, vẽ lại, hài hoà, tách nền, làm nét,
   chỉnh màu), rồi engine **tự chạy** — tự tìm vùng cần sửa bằng tên vật thể (SAM), lùi về điểm / khung trợ lý chỉ

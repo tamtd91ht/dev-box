@@ -191,6 +191,10 @@
   font-size: 12px; line-height: 17px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
+.ie-ref { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
+.ie-ref img { width: 44px; height: 44px; object-fit: cover; border-radius: 7px; flex: none; }
+.ie-ref span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .ie-box.pan { cursor: grab; }
 .ie-box.pan:active { cursor: grabbing; }
 .ie-pickrow { display: flex; gap: 6px; }

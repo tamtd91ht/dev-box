@@ -21,7 +21,8 @@ export const imageApi = {
   run: (doc: string, v: number, tool: ToolId, extra: { mask?: string; prompt?: string; options?: RunOptions }) =>
     post<{ id: string }>({ action: 'run', doc, v, tool, ...extra }, 120_000),
   /** "Làm giúp": chạy chuỗi bước trợ lý đã lập trong một job (poll như `run`). */
-  auto: (doc: string, v: number, steps: AutoStep[]) => post<{ id: string }>({ action: 'auto', doc, v, steps }, 120_000),
+  auto: (doc: string, v: number, steps: AutoStep[], ref?: { doc: string; v: number } | null) =>
+    post<{ id: string }>({ action: 'auto', doc, v, steps, ref: ref ?? undefined }, 120_000),
   poll: (id: string) => post<JobView>({ action: 'run.poll', id }, 30_000),
   cancel: (id: string) => post<void>({ action: 'run.cancel', id }, 15_000),
 
@@ -51,5 +52,7 @@ export const imageApi = {
 export const versionUrl = (doc: string, v: number): string => `/api/image?doc=${doc}&v=${v}`;
 export const previewUrl = (doc: string, v: number, max: number, op?: BasicOp): string =>
   `/api/image?doc=${doc}&v=${v}&max=${max}${op ? `&op=${encodeURIComponent(JSON.stringify(op))}` : ''}`;
+/** Bản có kẻ lưới toạ độ — chỉ để gửi trợ lý đọc vị trí. */
+export const gridUrl = (doc: string, v: number, max: number): string => `/api/image?doc=${doc}&v=${v}&max=${max}&grid=1`;
 export const jobPreviewUrl = (job: string, n: number): string => `/api/image?job=${job}&preview=${n}`;
 export const jobMaskUrl = (job: string): string => `/api/image?job=${job}&mask=1`;

@@ -94,6 +94,34 @@ Thay vào đó ô **Trợ lý › Làm giúp** (Ctrl+Enter):
 
 Trợ lý trả kế hoạch trong 5–7 s, toạ độ điểm chỉ đúng vật thể ở cả ba lần.
 
+### Ghép người từ ảnh kèm, thay nền (đo trên ẢNH CHỤP THẬT 1400×933)
+
+Hai việc người dùng làm nhiều nhất. Ô Trợ lý có nút **＋ Ảnh kèm** (hoặc dán ảnh
+vào ô yêu cầu) để đưa ảnh thứ hai; trợ lý nhận cả hai ảnh.
+
+- **`insert`** (`autoInsert`): BiRefNet tách chủ thể khỏi ảnh kèm → đặt vào khung
+  trợ lý chỉ (giữ tỉ lệ, canh đáy-giữa, lật ngang nếu cần) → khớp tông nhẹ theo
+  vùng xung quanh → bóng tiếp đất nếu chủ thể đứng trên mặt đất. **Không vẽ lại
+  bên trong chủ thể** — SD 1.5 sẽ đổi mặt người; chỉ "hoà mép" trên một dải hẹp
+  quanh viền, và chỉ khi chủ thể đủ lớn (√diện tích ≥ 160 px).
+- **`background`** (`autoBackground`): tách chủ thể, rồi hoặc vẽ nền mới theo
+  mô tả (inpaint trên vùng ngoài chủ thể), hoặc lấy ảnh kèm làm nền.
+- **Lưới toạ độ.** Lượt thử đầu trợ lý đặt người LƠ LỬNG giữa tán cây (ước lượng
+  toạ độ bằng mắt lệch ~0,2 chiều cao ảnh). Gửi kèm bản ảnh có kẻ vạch 0.1 ghi số
+  (`versionImage(..., { grid: true })`, `?grid=1`) thì nó đặt đúng mặt bờ kè
+  ngay lượt đầu. Đừng bỏ ảnh lưới khỏi câu hỏi.
+- **Vòng tự kiểm.** Xong thì trợ lý so trước / sau (kèm bản có lưới) và trả
+  `{ok, review, steps}`; chưa đạt mà sửa được thì chạy lại MỘT lần từ ảnh gốc
+  với kế hoạch đã sửa (`reviewAutoRun`, `AUTO_ROUNDS = 2`).
+
+| Yêu cầu | Kế hoạch | Engine | Kết quả (đã xem ảnh) |
+|---|---|---|---|
+| "ghép người này vào ảnh, cho đứng trên bờ kè bên phải" | insert + bóng | 15 s | đứng đúng mặt kè, cỡ khớp người đi bộ sẵn có |
+| "ghép cô gái này vào góc dưới bên phải, kiểu cận cảnh" | insert (lật ngang) → hoà mép → adjust | 53 s | mặt giữ nguyên; viền tóc hơi ngả xanh |
+| "đổi nền thành rừng thông có sương mù buổi sáng" | background → adjust | 54 s | nền mới liền, người giữ nguyên; tóc bay bị gọn lại chút |
+
+Trợ lý lập kế hoạch 7–16 s (hai ba ảnh đính kèm), kiểm kết quả 6–12 s.
+
 ## 5. Cách đo
 
 ```
@@ -103,6 +131,7 @@ npm run check:image -- --run             # chạy thật, in thời gian + đỉ
 npm run check:image -- --run --only=inpaint,select --keep=<thư mục>
 npm run check:image-auto                 # "Làm giúp" trọn luồng: trợ lý → engine
 npm run check:image-auto -- --image=<file> --wish="…" --keep=<thư mục>
+npm run check:image-auto -- --image=<cảnh> --ref=<ảnh người> --wish="ghép người này vào…"
 npm run check:image-auto -- --plan='{"steps":[…]}'   # bỏ qua trợ lý, chỉ thử engine
 ```
 
@@ -110,11 +139,19 @@ Log engine: hộp thoại Engine › Nhật ký (có dòng `[devbox] LaMa WxH �
 
 ## 6. Chưa làm / chưa đo
 
-- **Giao diện "Làm giúp" chưa được bấm thử trong app thật** — mới kiểm bằng
-  `check:image-auto` (đúng đường server + đúng câu hỏi trợ lý) và type-check.
-- "Làm giúp" mới thử trên ảnh dựng bằng SVG, chưa thử ảnh chụp thật (người, cảnh
-  rối). SAM theo tên với cụm từ dài hoặc vật nhỏ có thể trượt — khi đó server lùi
-  về điểm trợ lý chỉ, rồi khung chữ nhật.
+- **Giao diện "Làm giúp" (nút, ô Ảnh kèm, vòng tự sửa) chưa được bấm thử trong
+  app thật** — mới kiểm bằng `check:image-auto` (đúng đường server + đúng câu
+  hỏi trợ lý), type-check và build production.
+- Ghép / thay nền mới thử 3 ảnh chụp thật. Chưa thử: ảnh kèm có nhiều người (BiRefNet
+  lấy "chủ thể chính", không chọn được một người trong nhóm), ảnh kèm nền rối,
+  thay nền bằng ảnh kèm (`source: "attached"` — code có, chưa chạy thật).
+- Vòng tự sửa chưa từng phải kích hoạt trong các lượt thử (trợ lý đều chấm đạt)
+  → nhánh "chạy lại với kế hoạch đã sửa" chưa có lượt chạy thật nào.
+- Viền tóc chủ thể ghép còn ngả màu nền cũ; nền vẽ mới hơi mềm (vẽ ở ~512 rồi
+  phóng lên).
+- Xoá / vẽ lại theo tên (SAM) mới thử trên ảnh dựng bằng SVG. SAM theo tên với
+  cụm từ dài hoặc vật nhỏ có thể trượt — khi đó server lùi về điểm trợ lý chỉ,
+  rồi khung chữ nhật.
 - Làm nét ảnh trên ~12 MP: model chỉ có ×4 nên ×2 vẫn dựng ×4 rồi thu lại — rất
   lâu trên card này, chưa đo xong.
 - Tầng "GPU nhỏ" đặt ngưỡng 6 GB nhưng chỉ đo ở 3 GB. Card 4 GB có thể chạy được

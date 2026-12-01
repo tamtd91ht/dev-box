@@ -17,8 +17,12 @@ GTX 1050 3 GB (2026-12-01) và lý do của từng con số trong code. Điểm 
   (`autoPlanQuestion` trong `lib/imageAssist.ts`), server tự tìm vùng và chạy
   chuỗi công cụ (`executeAuto` trong `lib/imageServer.ts`). Kế hoạch do model
   viết ra là dữ liệu không tin được — mọi trường phải qua `parseSteps`.
-- Còn tồn đọng: giao diện "Làm giúp" chưa bấm thử trong app thật, chưa thử ảnh
-  chụp thật, làm nét ảnh trên ~12 MP chưa đo (mục 6 của file bàn giao).
+- Người dùng dùng "Làm giúp" chủ yếu để **ghép người từ ảnh kèm** (`insert`) và
+  **thay nền** (`background`). Hai điều đừng phá: (1) không vẽ lại bên trong
+  chủ thể được ghép — SD 1.5 đổi mặt người; (2) trợ lý phải nhận bản ảnh có
+  **kẻ lưới toạ độ** (`?grid=1`), không có nó thì đặt vật sai chỗ.
+- Còn tồn đọng: giao diện "Làm giúp" chưa bấm thử trong app thật, vòng tự sửa
+  chưa có lượt chạy thật, làm nét ảnh trên ~12 MP chưa đo (mục 6 của file bàn giao).
 
 Đo bằng `npm run check:image -- --run` (thời gian + đỉnh VRAM từng công cụ, kiểm
 pixel ngoài vùng tô không đổi) và `npm run check:image-auto` ("Làm giúp" trọn

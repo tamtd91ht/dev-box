@@ -16,9 +16,9 @@ import { promises as fs } from 'node:fs';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import sharp, { type Metadata, type Sharp } from 'sharp';
+import sharp, { type Metadata, type OverlayOptions, type Sharp } from 'sharp';
 import {
-  AUTO_MAX_STEPS, IMAGE_EXT_RE, MAX_PIXELS, MAX_UPLOAD_BYTES, TOOLS, gpuTier,
+  AUTO_LABELS, AUTO_MAX_STEPS, IMAGE_EXT_RE, MAX_PIXELS, MAX_UPLOAD_BYTES, TOOLS, gpuTier,
   type AutoStep, type BasicOp, type DocView, type JobStatus, type JobView, type RunOptions, type ToolId, type VersionView,
 } from './image';
 import { ENGINE_DIR, ensureRunning, hardware, hold, packReady, toolState } from './imageEngine';
@@ -204,9 +204,9 @@ export async function basicApply(id: unknown, v: unknown, opIn: unknown): Promis
 }
 
 /** Ảnh để hiển thị: phiên bản nguyên bản, hoặc bản xem trước (thu nhỏ + áp `op`). */
-export async function versionImage(id: unknown, v: unknown, opts: { max?: number; op?: string | null }): Promise<{ data: Buffer; type: string }> {
+export async function versionImage(id: unknown, v: unknown, opts: { max?: number; op?: string | null; grid?: boolean }): Promise<{ data: Buffer; type: string }> {
   const { ver, file } = await versionOf(id, v);
-  if (!opts.max && !opts.op) return { data: await fs.readFile(file), type: 'image/png' };
+  if (!opts.max && !opts.op && !opts.grid) return { data: await fs.readFile(file), type: 'image/png' };
   let img = sharp(file, { limitInputPixels: MAX_PIXELS });
   let w = ver.w, h = ver.h;
   const max = Math.min(4096, Math.max(64, Number(opts.max) || 1600));
@@ -221,6 +221,23 @@ export async function versionImage(id: unknown, v: unknown, opts: { max?: number
     // Xem trước chỉ dành cho chỉnh màu — cắt/xoay đổi hình học, renderer tự vẽ khung.
     if (op.type !== 'adjust') throw new Error('Chỉ xem trước được chỉnh màu.');
     img = applyBasic(img, op, w, h).img;
+  }
+  if (opts.grid) {
+    // Bản CÓ KẺ LƯỚI TOẠ ĐỘ cho trợ lý: model nhìn ảnh ước lượng toạ độ rất lệch
+    // (đã đo: đặt người lơ lửng giữa tán cây thay vì trên bờ kè); có vạch 0.1 ghi
+    // số sẵn thì nó ĐỌC toạ độ thay vì đoán. Lưới chỉ có ở bản gửi trợ lý.
+    const fs2 = Math.max(11, Math.round(Math.min(w, h) / 42));
+    const txt = (x: number, y: number, s: string) =>
+      `<text x="${x}" y="${y}" font-family="Arial, sans-serif" font-size="${fs2}" font-weight="700" fill="#fff" stroke="#000" stroke-width="${Math.max(2, fs2 / 5)}" paint-order="stroke">${s}</text>`;
+    let svg = '';
+    for (let i = 1; i < 10; i++) {
+      const x = Math.round((w * i) / 10), y = Math.round((h * i) / 10), major = i === 5 ? 0.9 : 0.6;
+      svg += `<line x1="${x}" y1="0" x2="${x}" y2="${h}" stroke="#000" stroke-width="3" opacity="0.35"/><line x1="${x}" y1="0" x2="${x}" y2="${h}" stroke="#fff" stroke-width="1" opacity="${major}"/>`;
+      svg += `<line x1="0" y1="${y}" x2="${w}" y2="${y}" stroke="#000" stroke-width="3" opacity="0.35"/><line x1="0" y1="${y}" x2="${w}" y2="${y}" stroke="#fff" stroke-width="1" opacity="${major}"/>`;
+      svg += txt(x + 3, fs2 + 2, `x=.${i}`) + txt(3, y - 4, `y=.${i}`);
+    }
+    const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${svg}</svg>`);
+    return { data: await img.flatten({ background: '#ffffff' }).composite([{ input: overlay, left: 0, top: 0 }]).jpeg({ quality: 88 }).toBuffer(), type: 'image/jpeg' };
   }
   return ver.alpha
     ? { data: await img.png({ compressionLevel: 1 }).toBuffer(), type: 'image/png' }
@@ -279,6 +296,8 @@ interface Job {
   base: string | null;
   /** "Làm giúp": chuỗi bước trợ lý đã lập — chạy lần lượt trong MỘT job. */
   auto: AutoStep[] | null;
+  /** "Làm giúp": ảnh kèm (người / nền muốn ghép vào) — một tài liệu khác. */
+  ref: { doc: string; v: number } | null;
   /** Mọi phiên bản job này tạo ra, theo thứ tự (job thường: một; auto: mỗi bước một). */
   versions: VersionView[];
   /** Ghi chú cho người dùng khi job xong (auto: vùng nào đã chọn bằng cách nào…). */
@@ -335,10 +354,10 @@ export async function runStart(body: Record<string, unknown>): Promise<{ id: str
     if (ver.w * k * ver.h * k > MAX_PIXELS) throw new Error(`Phóng ×${k} ra ${ver.w * k}×${ver.h * k} — vượt ${MAX_PIXELS / 1e6} MP. Thu nhỏ hoặc cắt bớt trước.`);
   }
 
-  return enqueue({ doc: doc.id, v: ver.v, tool, prompt, options, mask, auto: null });
+  return enqueue({ doc: doc.id, v: ver.v, tool, prompt, options, mask, auto: null, ref: null });
 }
 
-function enqueue(init: Pick<Job, 'doc' | 'v' | 'tool' | 'prompt' | 'options' | 'mask' | 'auto'>): { id: string } {
+function enqueue(init: Pick<Job, 'doc' | 'v' | 'tool' | 'prompt' | 'options' | 'mask' | 'auto' | 'ref'>): { id: string } {
   const s = jobs();
   const now = Date.now();
   for (const [id, j] of s.jobs) if (j.endedAt && now - j.endedAt > KEEP_JOB_MS) s.jobs.delete(id);
@@ -607,12 +626,18 @@ const rawPng = (raw: Buffer, width: number, height: number, channels: 1 | 3 | 4)
 
 /** Một lượt chạy một công cụ trên một phiên bản. Job thường có đúng một task;
  *  job "Làm giúp" chạy nhiều task nối nhau (chọn vật thể → xoá → …). */
-interface Task { tool: ToolId; v: number; mask: Buffer | null; prompt: string; options: RunOptions; tag: string }
+interface Task {
+  tool: ToolId; v: number; mask: Buffer | null; prompt: string; options: RunOptions; tag: string;
+  /** Chạy trên tài liệu khác job.doc (ảnh kèm của "Làm giúp"). */
+  doc?: string;
+  /** cutout: chỉ trả matte chủ thể (0..255, cỡ ảnh), không tạo phiên bản. */
+  matteOnly?: boolean;
+}
 
 /** Chạy `t` trong engine. Trả phiên bản mới — hoặc, với 'select', mask 0/255 cỡ ảnh. */
 async function runTask(job: Job, base: string, t: Task): Promise<{ version: VersionView | null; mask: Buffer | null }> {
   {
-    const { ver, file } = await versionOf(job.doc, t.v);
+    const { ver, file } = await versionOf(t.doc ?? job.doc, t.v);
     const { device, gpu } = hardware();
     const hasEditPack = packReady('edit');
     // Trên CPU, "VRAM" của engine chính là RAM máy và nó tưởng còn rất nhiều,
@@ -680,6 +705,7 @@ async function runTask(job: Job, base: string, t: Task): Promise<{ version: Vers
       const m = sharp(out).removeAlpha().greyscale().resize(ver.w, ver.h, { fit: 'fill', kernel: 'cubic' });
       if (t.tool === 'select') return { version: null, mask: await m.threshold(128).toColourspace('b-w').raw().toBuffer() };
       const matte = await m.toColourspace('b-w').raw().toBuffer();
+      if (t.matteOnly) return { version: null, mask: matte };
       const cut = rgb().joinChannel(matte, { raw: { width: ver.w, height: ver.h, channels: 1 } });
       const bg = t.options.background ?? 'transparent';
       if (bg === 'transparent') result = cut;
@@ -761,7 +787,7 @@ const unit = (v: unknown, lo: number, hi: number): number | null => {
 function parseSteps(raw: unknown): AutoStep[] {
   if (!Array.isArray(raw) || raw.length === 0) throw new Error('Kế hoạch trống.');
   if (raw.length > AUTO_MAX_STEPS) throw new Error(`Kế hoạch quá dài (tối đa ${AUTO_MAX_STEPS} bước).`);
-  const tools = new Set(['remove', 'inpaint', 'harmonize', 'cutout', 'upscale', 'adjust']);
+  const tools = new Set(['remove', 'inpaint', 'harmonize', 'cutout', 'upscale', 'adjust', 'insert', 'background']);
   return raw.map((r, i) => {
     const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
     if (!tools.has(String(o.tool))) throw new Error(`Bước ${i + 1}: công cụ "${String(o.tool)}" không chạy tự động được.`);
@@ -795,10 +821,15 @@ function parseSteps(raw: unknown): AutoStep[] {
     }
     if (typeof o.background === 'string' && /^(transparent|white|black|blur|#[0-9a-f]{6})$/i.test(o.background)) step.background = o.background;
     if (o.scale === 4) step.scale = 4;
+    step.flip = o.flip === true;
+    step.shadow = o.shadow === true;
+    if (o.source === 'attached') step.source = 'attached';
     if (typeof o.label === 'string') step.label = o.label.trim().slice(0, 120);
     const needsRegion = step.tool === 'remove' || step.tool === 'inpaint' || step.tool === 'harmonize';
     if (needsRegion && !step.target && !step.point && !step.box) throw new Error(`Bước ${i + 1}: không biết sửa ở vùng nào.`);
     if (step.tool === 'inpaint' && !step.prompt) throw new Error(`Bước ${i + 1}: thiếu mô tả thứ cần vẽ.`);
+    if (step.tool === 'insert' && !step.box) throw new Error(`Bước ${i + 1}: không biết ghép vào chỗ nào.`);
+    if (step.tool === 'background' && !step.prompt && step.source !== 'attached') throw new Error(`Bước ${i + 1}: thiếu mô tả nền mới.`);
     if (step.tool === 'adjust' && !Object.values(step.adjust ?? {}).some((v) => v)) throw new Error(`Bước ${i + 1}: chỉnh màu mà không đổi gì.`);
     return step;
   });
@@ -807,10 +838,20 @@ function parseSteps(raw: unknown): AutoStep[] {
 export async function runAutoStart(body: Record<string, unknown>): Promise<{ id: string }> {
   const steps = parseSteps(body.steps);
   const { doc, ver } = await versionOf(body.doc, body.v);
+  // Ảnh kèm: một tài liệu khác (đã upload qua docUpload) — kiểm nó có thật.
+  let ref: Job['ref'] = null;
+  const r = body.ref as { doc?: unknown; v?: unknown } | undefined;
+  if (r && typeof r === 'object') {
+    const x = await versionOf(r.doc, r.v ?? 0);
+    ref = { doc: x.doc.id, v: x.ver.v };
+  }
   const need = new Set<ToolId>();
-  for (const s of steps) {
-    if (s.tool !== 'adjust') need.add(s.tool);
-    if ((s.target || s.point) && s.tool !== 'cutout' && s.tool !== 'upscale' && s.tool !== 'adjust') need.add('select');
+  for (const [i, s] of steps.entries()) {
+    if ((s.tool === 'insert' || s.source === 'attached') && !ref) throw new Error(`Bước ${i + 1} cần ảnh kèm — bấm "Ảnh kèm" trong ô Trợ lý để đưa ảnh vào.`);
+    if (s.tool === 'insert') need.add('cutout');
+    else if (s.tool === 'background') { need.add('cutout'); if (s.source !== 'attached') need.add('inpaint'); }
+    else if (s.tool !== 'adjust') need.add(s.tool);
+    if ((s.target || s.point) && (s.tool === 'remove' || s.tool === 'inpaint' || s.tool === 'harmonize')) need.add('select');
   }
   for (const id of need) {
     const st = toolState(id);
@@ -819,7 +860,7 @@ export async function runAutoStart(body: Record<string, unknown>): Promise<{ id:
       throw new Error(`${id === 'select' ? 'Chọn vật thể' : TOOLS.find((t) => t.id === id)?.label ?? id}: ${st.reason ?? 'chưa sẵn sàng'}`);
     }
   }
-  return enqueue({ doc: doc.id, v: ver.v, tool: 'select', prompt: '', options: {}, mask: null, auto: steps });
+  return enqueue({ doc: doc.id, v: ver.v, tool: 'select', prompt: '', options: {}, mask: null, auto: steps, ref });
 }
 
 /** Tỉ lệ pixel trắng của mask 0/255. */
@@ -866,6 +907,149 @@ async function autoRegion(job: Job, getBase: () => Promise<string>, step: AutoSt
   throw new Error(`Không xác định được vùng "${step.target ?? step.label ?? step.tool}" trong ảnh — hãy tự tô vùng đó rồi chạy công cụ ${TOOLS.find((t) => t.id === step.tool)?.label ?? step.tool}.`);
 }
 
+// ── Ghép chủ thể từ ảnh kèm / thay nền ───────────────────────────────────────
+
+type GetBase = () => Promise<string>;
+
+/** Co mask nhị phân `r` pixel = nở phần NỀN rồi đảo lại. */
+function erode(src: Buffer, w: number, h: number, r: number): Buffer {
+  const inv = Buffer.alloc(src.length);
+  for (let i = 0; i < src.length; i++) inv[i] = src[i] ? 0 : 255;
+  const grown = dilate(inv, w, h, r);
+  for (let i = 0; i < grown.length; i++) grown[i] = grown[i] ? 0 : 255;
+  return grown;
+}
+
+/** Matte mềm (0..255, cỡ ảnh) của chủ thể chính trong một phiên bản — BiRefNet. */
+async function subjectMatte(job: Job, getBase: GetBase, docId: string, v: number, tag: string): Promise<Buffer> {
+  const r = await runTask(job, await getBase(), { tool: 'cutout', doc: docId, v, mask: null, prompt: '', options: {}, tag, matteOnly: true });
+  if (!r.mask) throw new Error('Không tách được chủ thể.');
+  return r.mask;
+}
+
+/** Dải hẹp dọc theo mép chủ thể (0/255) — vùng duy nhất bước "hoà mép" được vẽ
+ *  lại. KHÔNG vẽ lại bên trong chủ thể: SD 1.5 sẽ đổi mặt người. */
+function edgeBand(bin: Buffer, w: number, h: number, r: number): Buffer {
+  const outer = dilate(bin, w, h, r);
+  const inner = erode(bin, w, h, r);
+  for (let i = 0; i < outer.length; i++) if (inner[i]) outer[i] = 0;
+  return outer;
+}
+
+/** Hoà mép chủ thể vừa ghép với cảnh (vẽ lại nhẹ trên dải mép). Thiếu gói model vẽ thì bỏ qua. */
+async function blendEdge(job: Job, getBase: GetBase, v: number, bin: Buffer, w: number, h: number, prompt: string, tag: string): Promise<VersionView | null> {
+  if (!toolState('harmonize').ready) return null;
+  let on = 0;
+  for (let i = 0; i < bin.length; i++) if (bin[i]) on++;
+  // Chủ thể nhỏ (người đứng xa): dải mép chỉ vài pixel, vẽ lại không thêm gì mà
+  // còn dễ làm méo — đã đo trên ảnh thật, trước / sau gần như y hệt, tốn ~35 s.
+  if (Math.sqrt(on) < 160) return null;
+  const r = Math.round(Math.min(12, Math.max(3, Math.sqrt(on) * 0.012)));
+  job.stage = 'Hoà mép với cảnh';
+  job.progress = null;
+  const mask = await gray(edgeBand(bin, w, h, r), w, h).png({ compressionLevel: 1 }).toBuffer();
+  return (await runTask(job, await getBase(), { tool: 'harmonize', v, mask, prompt, options: { strength: 0.3 }, tag })).version;
+}
+
+/** "insert": tách chủ thể khỏi ảnh kèm, đặt vào khung trợ lý chỉ (giữ tỉ lệ, canh
+ *  đáy-giữa), khớp tông nhẹ theo vùng xung quanh, thêm bóng tiếp đất nếu cần. */
+async function autoInsert(job: Job, getBase: GetBase, step: AutoStep, v: number, tag: string): Promise<{ version: VersionView; bin: Buffer; w: number; h: number }> {
+  const ref = job.ref!;
+  const { ver, file } = await versionOf(job.doc, v);
+  const { ver: rv, file: rfile } = await versionOf(ref.doc, ref.v);
+  job.stage = 'Tách chủ thể khỏi ảnh kèm';
+  const matte = await subjectMatte(job, getBase, ref.doc, ref.v, `${tag}m`);
+  let sx0 = rv.w, sy0 = rv.h, sx1 = -1, sy1 = -1, on = 0;
+  for (let y = 0; y < rv.h; y++) for (let x = 0; x < rv.w; x++) {
+    if (matte[y * rv.w + x] > 128) { on++; if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (y < sy0) sy0 = y; if (y > sy1) sy1 = y; }
+  }
+  if (sx1 < 0 || on / (rv.w * rv.h) < 0.002) throw new Error('Không tách được chủ thể trong ảnh kèm — thử ảnh có chủ thể rõ hơn.');
+  const sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
+
+  job.stage = 'Đặt chủ thể vào ảnh';
+  const [bx0, by0, bx1, by1] = step.box!;
+  const bw = (bx1 - bx0) * ver.w, bh = (by1 - by0) * ver.h;
+  const scale = Math.min(bw / sw, bh / sh, ver.w / sw, ver.h / sh);
+  const nw = Math.max(2, Math.round(sw * scale)), nh = Math.max(2, Math.round(sh * scale));
+  const left = Math.min(ver.w - nw, Math.max(0, Math.round((bx0 + bx1) / 2 * ver.w - nw / 2)));
+  const top = Math.min(ver.h - nh, Math.max(0, Math.round(by1 * ver.h - nh)));
+  const region = { left: sx0, top: sy0, width: sw, height: sh };
+  let rgbS = sharp(rfile, { limitInputPixels: MAX_PIXELS }).removeAlpha().extract(region).resize(nw, nh, { fit: 'fill', kernel: 'lanczos3' });
+  let aS = gray(matte, rv.w, rv.h).extract(region).resize(nw, nh, { fit: 'fill' });
+  if (step.flip) { rgbS = rgbS.flop(); aS = aS.flop(); }
+  const rgb = await rgbS.raw().toBuffer();
+  const a = await aS.toColourspace('b-w').raw().toBuffer();
+  // Cắt bỏ phần alpha loãng ngoài rìa: đó là nền CŨ của ảnh kèm dính theo (viền sáng / tối).
+  for (let i = 0; i < a.length; i++) a[i] = Math.min(255, Math.max(0, Math.round((a[i] - 30) * 255 / 195)));
+
+  // Khớp tông NHẸ theo vùng quanh chỗ đặt: người chụp trong nhà ghép vào cảnh nắng
+  // mà giữ nguyên màu thì lộ ngay. Chỉ dời một phần (mũ 0,35) và có kẹp.
+  const base = await sharp(file, { limitInputPixels: MAX_PIXELS }).removeAlpha().raw().toBuffer();
+  const px = Math.round(nw * 0.5), py = Math.round(nh * 0.25);
+  const ax0 = Math.max(0, left - px), ax1 = Math.min(ver.w, left + nw + px), ay0 = Math.max(0, top - py), ay1 = Math.min(ver.h, top + nh + py);
+  const tm = [0, 0, 0]; let tn = 0;
+  for (let y = ay0; y < ay1; y += 2) for (let x = ax0; x < ax1; x += 2) { const i = (y * ver.w + x) * 3; tm[0] += base[i]; tm[1] += base[i + 1]; tm[2] += base[i + 2]; tn++; }
+  const sm = [0, 0, 0]; let sn = 0;
+  for (let p = 0, q = 0; p < a.length; p++, q += 3) { const wgt = a[p]; if (wgt) { sm[0] += rgb[q] * wgt; sm[1] += rgb[q + 1] * wgt; sm[2] += rgb[q + 2] * wgt; sn += wgt; } }
+  if (tn && sn) {
+    const gain = [0, 1, 2].map((c) => Math.pow(Math.min(1.4, Math.max(0.7, (tm[c] / tn) / Math.max(1, sm[c] / sn))), 0.35));
+    for (let q = 0; q < rgb.length; q += 3) for (let c = 0; c < 3; c++) rgb[q + c] = Math.min(255, Math.round(rgb[q + c] * gain[c]));
+  }
+
+  const rgba = Buffer.alloc(nw * nh * 4);
+  for (let p = 0, q = 0, o = 0; p < a.length; p++, q += 3, o += 4) { rgba[o] = rgb[q]; rgba[o + 1] = rgb[q + 1]; rgba[o + 2] = rgb[q + 2]; rgba[o + 3] = a[p]; }
+  const layers: OverlayOptions[] = [];
+  if (step.shadow) {
+    const rx = Math.round(nw * 0.42), ry = Math.max(3, Math.round(nw * 0.07)), blur = Math.max(2, Math.round(ry * 0.6));
+    const cx = left + nw / 2, cy = Math.min(ver.h - ry, top + nh - ry * 0.4);
+    layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${ver.w}" height="${ver.h}"><defs><filter id="b" x="-50%" y="-200%" width="200%" height="500%"><feGaussianBlur stdDeviation="${blur}"/></filter></defs><ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="#000" opacity="0.38" filter="url(#b)"/></svg>`), left: 0, top: 0 });
+  }
+  layers.push({ input: await rawPng(rgba, nw, nh, 4), left, top });
+  let out = sharp(await sharp(base, { raw: { width: ver.w, height: ver.h, channels: 3 } }).composite(layers).png({ compressionLevel: 1 }).toBuffer());
+  if (ver.alpha) {
+    const alpha = await sharp(file, { limitInputPixels: MAX_PIXELS }).extractChannel('alpha').toColourspace('b-w').raw().toBuffer();
+    out = out.joinChannel(alpha, { raw: { width: ver.w, height: ver.h, channels: 1 } });
+  }
+  const bin = Buffer.alloc(ver.w * ver.h);
+  for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) if (a[y * nw + x] > 128) bin[(top + y) * ver.w + left + x] = 255;
+  return { version: await addVersion(job.doc, out, 'Ghép chủ thể từ ảnh kèm'), bin, w: ver.w, h: ver.h };
+}
+
+/** "background": giữ chủ thể, thay nền — bằng ảnh kèm, hoặc vẽ theo mô tả. */
+async function autoBackground(job: Job, getBase: GetBase, step: AutoStep, v: number, tag: string): Promise<{ version: VersionView; bin: Buffer | null; w: number; h: number }> {
+  const { ver, file } = await versionOf(job.doc, v);
+  job.stage = 'Tách chủ thể khỏi nền';
+  const matte = await subjectMatte(job, getBase, job.doc, v, `${tag}m`);
+  const bin = Buffer.alloc(matte.length);
+  let on = 0;
+  for (let i = 0; i < matte.length; i++) if (matte[i] > 128) { bin[i] = 255; on++; }
+  const cov = on / matte.length;
+  if (cov < 0.003) throw new Error('Không thấy chủ thể nào để giữ lại — ảnh này thay nền tự động không được.');
+  if (cov > 0.97) throw new Error('Chủ thể chiếm gần hết ảnh, không còn nền để thay.');
+
+  if (step.source === 'attached') {
+    const ref = job.ref!;
+    const { file: rfile } = await versionOf(ref.doc, ref.v);
+    job.stage = 'Đặt chủ thể lên nền mới';
+    const a = Buffer.from(matte);
+    for (let i = 0; i < a.length; i++) a[i] = Math.min(255, Math.max(0, Math.round((a[i] - 30) * 255 / 195)));
+    const subject = await sharp(file, { limitInputPixels: MAX_PIXELS }).removeAlpha()
+      .joinChannel(a, { raw: { width: ver.w, height: ver.h, channels: 1 } }).png({ compressionLevel: 1 }).toBuffer();
+    const bg = await sharp(rfile, { limitInputPixels: MAX_PIXELS }).removeAlpha().resize(ver.w, ver.h, { fit: 'cover' }).png({ compressionLevel: 1 }).toBuffer();
+    const out = sharp(await sharp(bg).composite([{ input: subject, left: 0, top: 0 }]).png({ compressionLevel: 1 }).toBuffer());
+    return { version: await addVersion(job.doc, out, 'Thay nền bằng ảnh kèm'), bin, w: ver.w, h: ver.h };
+  }
+  // Vẽ nền mới: vùng vẽ = mọi thứ NGOÀI chủ thể. Co chủ thể vài pixel để model vẽ
+  // đè lên viền nền cũ còn dính quanh tóc / vai (không thì lộ quầng).
+  const keep = erode(bin, ver.w, ver.h, Math.max(2, Math.round(Math.sqrt(on) * 0.006)));
+  const bgMask = Buffer.alloc(keep.length);
+  for (let i = 0; i < keep.length; i++) bgMask[i] = keep[i] ? 0 : 255;
+  const mask = await gray(bgMask, ver.w, ver.h).png({ compressionLevel: 1 }).toBuffer();
+  const r = await runTask(job, await getBase(), { tool: 'inpaint', v, mask, prompt: step.prompt ?? '', options: {}, tag });
+  if (!r.version) throw new Error('Không vẽ được nền mới.');
+  return { version: r.version, bin: null, w: ver.w, h: ver.h };
+}
+
 async function executeAuto(job: Job): Promise<void> {
   const steps = job.auto!;
   const getBase = async (): Promise<string> => {
@@ -880,7 +1064,8 @@ async function executeAuto(job: Job): Promise<void> {
   for (const [i, step] of steps.entries()) {
     if (job.cancel) throw new Error('__cancelled');
     const def = TOOLS.find((t) => t.id === step.tool);
-    job.stagePrefix = `Bước ${i + 1}/${steps.length} · ${def?.label ?? 'Chỉnh màu'}`;
+    const name = def?.label ?? AUTO_LABELS[step.tool] ?? step.tool;
+    job.stagePrefix = `Bước ${i + 1}/${steps.length} · ${name}`;
     job.status = 'running';
     job.progress = null;
     const tag = `${job.id}-s${i}`;
@@ -889,6 +1074,20 @@ async function executeAuto(job: Job): Promise<void> {
       if (step.tool === 'adjust') {
         job.stage = 'Áp chỉnh màu';
         version = await basicApply(job.doc, v, { type: 'adjust', ...step.adjust });
+      } else if (step.tool === 'insert' || step.tool === 'background') {
+        const r = step.tool === 'insert' ? await autoInsert(job, getBase, step, v, tag) : await autoBackground(job, getBase, step, v, tag);
+        version = r.version;
+        if (r.bin) {
+          // Bản ghép thô là một phiên bản riêng: hoà mép mà xấu đi thì lùi lại một bước là xong.
+          job.versions.push(version);
+          job.version = version;
+          const blended = await blendEdge(job, getBase, version.v, r.bin, r.w, r.h, step.prompt ?? '', `${tag}e`).catch((e: Error) => {
+            if (e.message === '__cancelled') throw e;
+            notes.push(`${name}: chưa hoà được mép (${e.message})`);
+            return null;
+          });
+          if (blended) { v = version.v; version = blended; } else { job.versions.pop(); }
+        }
       } else if (step.tool === 'cutout' || step.tool === 'upscale') {
         const options: RunOptions = step.tool === 'cutout' ? { background: step.background ?? 'transparent' }
           : { scale: step.scale ?? 2, quality: hardware().device === 'cuda' ? 'best' : 'fast' };
@@ -902,7 +1101,7 @@ async function executeAuto(job: Job): Promise<void> {
     } catch (e) {
       // Bước sau hỏng: các bước trước ĐÃ thành phiên bản — giữ lại, báo rõ dừng ở đâu.
       if ((e as Error).message === '__cancelled' || job.cancel || job.versions.length === 0) throw e;
-      job.note = `Dừng ở bước ${i + 1}/${steps.length} (${def?.label ?? step.tool}): ${(e as Error).message}`;
+      job.note = `Dừng ở bước ${i + 1}/${steps.length} (${name}): ${(e as Error).message}`;
       job.stagePrefix = '';
       return;
     }

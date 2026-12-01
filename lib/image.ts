@@ -188,7 +188,10 @@ export interface RunOptions {
 // tự tìm vùng (SAM theo tên / theo điểm, hoặc khung chữ nhật) và chạy các công
 // cụ nhỏ nối nhau. Trợ lý làm phần "hiểu", engine làm phần "vẽ".
 
-export type AutoTool = 'remove' | 'inpaint' | 'harmonize' | 'cutout' | 'upscale' | 'adjust';
+export type AutoTool = 'remove' | 'inpaint' | 'harmonize' | 'cutout' | 'upscale' | 'adjust' | 'insert' | 'background';
+
+/** Nhãn của hai bước chỉ "Làm giúp" mới có (không phải công cụ trong cột trái). */
+export const AUTO_LABELS: Partial<Record<AutoTool, string>> = { adjust: 'Chỉnh màu', insert: 'Ghép chủ thể', background: 'Thay nền' };
 
 export interface AutoStep {
   tool: AutoTool;
@@ -212,6 +215,12 @@ export interface AutoStep {
   background?: string;
   /** upscale */
   scale?: 2 | 4;
+  /** insert: lật ngang chủ thể trước khi ghép (hướng nhìn / hướng sáng ngược với cảnh). */
+  flip?: boolean;
+  /** insert: vẽ bóng tiếp đất dưới chân (chủ thể đứng trên mặt đất, thấy chân). */
+  shadow?: boolean;
+  /** background: 'attached' = lấy ẢNH KÈM làm nền mới thay vì vẽ theo `prompt`. */
+  source?: 'attached';
   /** Một câu tiếng Việt: bước này làm gì. */
   label?: string;
 }

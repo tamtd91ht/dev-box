@@ -3,6 +3,7 @@
 // Ảnh (renderer đặt thẳng vào <img src>):
 //   GET ?doc=<id>&v=<n>                     → phiên bản nguyên bản (PNG)
 //   GET ?doc=<id>&v=<n>&max=1600[&op=<json>] → bản xem trước (thu nhỏ, áp chỉnh màu `op`)
+//   GET ?doc=<id>&v=<n>&max=1024&grid=1     → bản có kẻ lưới toạ độ 0.1 (gửi trợ lý)
 //   GET ?job=<id>&preview=<n>               → ảnh xem trước của job đang chạy
 //   GET ?job=<id>&mask=1                    → mask do công cụ "chọn vật thể" trả về
 //
@@ -16,7 +17,7 @@
 //
 // Công cụ AI — job + poll (chạy lâu hơn hạn của cầu apiFetch):
 //   POST { action:'run', doc, v, tool, mask?, prompt?, options? } → { ok, result: { id } }
-//   POST { action:'auto', doc, v, steps } → { ok, result: { id } }   ("Làm giúp": chuỗi bước
+//   POST { action:'auto', doc, v, steps, ref? } → { ok, result: { id } }   (ref = { doc, v } ảnh kèm)   ("Làm giúp": chuỗi bước
 //        trợ lý lập — server tự tìm vùng rồi chạy lần lượt; poll như job thường)
 //   POST { action:'run.poll', id }          → { ok, result: JobView }
 //   POST { action:'run.cancel', id }        → { ok }
@@ -49,7 +50,7 @@ export async function GET(req: NextRequest) {
     }
     const max = q.get('max');
     const op = q.get('op');
-    const img = await versionImage(q.get('doc'), q.get('v'), { max: max ? Number(max) : undefined, op });
+    const img = await versionImage(q.get('doc'), q.get('v'), { max: max ? Number(max) : undefined, op, grid: q.get('grid') === '1' });
     // Phiên bản không bao giờ bị ghi đè (mỗi thao tác một số v mới) → cache mạnh.
     return image(img.data, img.type, 'private, max-age=31536000, immutable');
   } catch (e) {
