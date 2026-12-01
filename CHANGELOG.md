@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tab Ảnh — nút "✕ Đóng" để thoát khỏi ảnh đang sửa.** Nằm cạnh tên ảnh trên thanh trên; đóng xong về màn hình
+  trống "Thả ảnh vào đây" và app không tự mở lại ảnh đó lần sau. Có thay đổi chưa lưu thì hiện thanh hỏi lại
+  (Ở lại / Lưu thành… / Đóng, không lưu). Đóng ảnh cũng bỏ luôn ảnh kèm và kế hoạch của Trợ lý. **Chưa kiểm:** mới
+  type-check, chưa bấm thử trong app thật.
 - **Tab Ảnh — "Làm giúp" ghép được người từ ảnh khác và thay nền.** Ô Trợ lý có **＋ Ảnh kèm** (hoặc dán ảnh thẳng
   vào ô yêu cầu): đưa ảnh thứ hai rồi gõ "ghép người này vào bên phải", "lấy ảnh này làm nền"… **Ghép**: engine tách
   chủ thể khỏi ảnh kèm, đặt đúng chỗ và đúng cỡ theo phối cảnh, lật ngang nếu hướng nhìn ngược, khớp tông nhẹ, thêm

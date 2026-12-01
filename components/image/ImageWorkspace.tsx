@@ -106,6 +106,7 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
   const [picker, setPicker] = useState<'open' | 'saveDir' | null>(null);
   const [saveAs, setSaveAs] = useState<{ path: string; exists: boolean } | null>(null);
   const [confirmSave, setConfirmSave] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [dropping, setDropping] = useState(false);
 
@@ -189,12 +190,27 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
     setDoc(d);
     setHist({ list: d.versions, idx: d.versions.length - 1 });
     setSavedV(d.versions[d.versions.length - 1]?.v ?? null);
-    setActive(null); setErr(null); setNote(null); setJob(null); setJobId(null); setSaveAs(null); setConfirmSave(false);
+    setActive(null); setErr(null); setNote(null); setJob(null); setJobId(null); setSaveAs(null); setConfirmSave(false); setConfirmClose(false);
     lastRun.current = null;
     try { localStorage.setItem(LAST_DOC, d.id); } catch { /* không nhớ được cũng chẳng sao */ }
     const last = d.versions[d.versions.length - 1];
     if (last) requestAnimationFrame(() => fit(last.w, last.h));
   }, [fit]);
+
+  /** Thoát khỏi ảnh đang sửa, về màn hình trống. Các phiên bản vẫn nằm phía server
+   *  nhưng app không tự mở lại nữa — thay đổi chưa lưu coi như bỏ. */
+  const closeDoc = () => {
+    assistAbort.current?.abort();
+    setDoc(null);
+    setHist({ list: [], idx: 0 });
+    setSavedV(null);
+    setActive(null); setPickMode(false); setErr(null); setNote(null); setJob(null); setJobId(null);
+    setSaveAs(null); setConfirmSave(false); setConfirmClose(false);
+    setRefImg(null);
+    setAssist({ busy: null, plan: null, auto: null, review: null, err: null });
+    lastRun.current = null; autoFrom.current = null;
+    try { localStorage.removeItem(LAST_DOC); } catch { /* bỏ qua */ }
+  };
 
   const openPath = useCallback((p: string) => {
     setErr(null); setBusy(true);
@@ -670,6 +686,8 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
           <>
             <span className="ie-name" title={doc.path || doc.name}>{doc.name}{dirty && <i title="Có thay đổi chưa lưu"> ●</i>}</span>
             <span className="ie-muted">{cur.w}×{cur.h}</span>
+            <button className="ghost sm" disabled={locked} title="Đóng ảnh này, về màn hình trống"
+              onClick={() => { if (dirty) { setSaveAs(null); setConfirmSave(false); setConfirmClose(true); } else closeDoc(); }}>✕ Đóng</button>
             <span className="ie-sep" />
             <button className="ghost sm" onClick={() => go(hist.idx - 1)} disabled={locked || hist.idx === 0} title="Hoàn tác (Ctrl+Z)">↶</button>
             <button className="ghost sm" onClick={() => go(hist.idx + 1)} disabled={locked || hist.idx >= hist.list.length - 1} title="Làm lại (Ctrl+Shift+Z)">↷</button>
@@ -698,6 +716,15 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
           <span className="ie-grow" />
           <button className="ghost sm" onClick={() => setConfirmSave(false)}>Huỷ</button>
           <button className="ie-cta danger" disabled={busy} onClick={() => void doSave(null, true)}>Ghi đè</button>
+        </div>
+      )}
+      {confirmClose && doc && (
+        <div className="ie-bar-row" role="alertdialog">
+          <span>Ảnh <b>{doc.name}</b> có thay đổi chưa lưu. Đóng thì các thay đổi này bị bỏ.</span>
+          <span className="ie-grow" />
+          <button className="ghost sm" onClick={() => setConfirmClose(false)}>Ở lại</button>
+          <button className="ghost sm" disabled={locked} onClick={() => { setConfirmClose(false); setSaveAs({ path: defaultSavePath(), exists: false }); }}>Lưu thành…</button>
+          <button className="ie-cta danger" disabled={locked} onClick={closeDoc}>Đóng, không lưu</button>
         </div>
       )}
       {saveAs && (
