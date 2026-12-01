@@ -7,7 +7,7 @@
 // hỏi — hỏi ở đây sẽ dừng câu đang trả lời dở bên khung chat (và ngược lại).
 
 import { apiFetch } from './apiFetch';
-import { TOOLS, type ToolId } from './image';
+import { AUTO_MAX_STEPS, TOOLS, type AutoStep, type ToolId } from './image';
 import { previewUrl } from './imageClient';
 
 export interface Plan {
@@ -96,6 +96,55 @@ Hãy NHÌN ảnh rồi chọn MỘT công cụ hợp nhất cho bước tiếp t
     adjust: p.adjust && typeof p.adjust === 'object' ? p.adjust : undefined,
     why: typeof p.why === 'string' ? p.why.slice(0, 600) : '',
   };
+}
+
+export interface AutoPlan {
+  steps: AutoStep[];
+  /** Một hai câu tiếng Việt: sẽ làm gì — hoặc vì sao không làm được (steps rỗng). */
+  why: string;
+}
+
+/** Phần mô tả công cụ + luật chỉ vùng của câu hỏi "Làm giúp". Tách riêng để
+ *  scripts/check-image-auto.ts hỏi trợ lý bằng ĐÚNG câu chữ app dùng. */
+export function autoPlanQuestion(wish: string, w: number, h: number, ready: Record<string, boolean>): string {
+  const off = (id: string) => (ready[id] ? '' : ' (CHƯA DÙNG ĐƯỢC trên máy này — đừng dùng)');
+  return `Tôi đang sửa bức ảnh đính kèm (${w}×${h} px) trong tab Ảnh của Dev Box và muốn: "${wish.replace(/"/g, "'")}".
+
+Bạn LẬP KẾ HOẠCH, rồi một engine sẽ TỰ CHẠY từng bước — không có người tô vùng hay sửa mô tả giúp bạn. Các bước dùng được:
+- remove: xoá hẳn một vật thể có sẵn, nền được dựng lại từ xung quanh. Cần vùng.${off('remove')}
+- inpaint: vẽ lại một vùng theo mô tả TIẾNG ANH — thay vật này bằng vật khác, đổi màu / chất liệu, thêm vật mới. Cần vùng + "prompt". Model là Stable Diffusion 1.5 chạy ở ~512px: prompt ngắn, cụ thể (vật gì, màu, chất liệu, ánh sáng khớp ảnh); nó KHÔNG viết được chữ và vẽ kém mặt người / bàn tay cận cảnh.${off('inpaint')}
+- harmonize: làm một vùng liền với xung quanh (ánh sáng, tông, mép ghép), giữ hình khối. Cần vùng; "strength" 0.15–0.75 (mặc định 0.4); "prompt" tuỳ chọn.${off('harmonize')}
+- cutout: tách nền CẢ ảnh, giữ chủ thể. "background": "transparent" | "white" | "black" | "blur" | "#rrggbb".${off('cutout')}
+- upscale: làm nét + phóng to cả ảnh. "scale": 2 hoặc 4.${off('upscale')}
+- adjust: chỉnh màu cả ảnh. "adjust": {"brightness","contrast","saturation","warmth","sharpen"}, mỗi giá trị −100..100.
+
+Cách CHỈ VÙNG cho remove / inpaint / harmonize${ready.select ? '' : ' (máy này CHƯA có công cụ tìm vật thể — chỉ dùng được "box")'}:
+- "target": tên vật thể CÓ SẴN trong ảnh, tiếng Anh, 1–4 từ, kiểu danh từ ("red car", "dog", "power lines"). Engine tìm MỌI vật mang tên đó.
+- "point": [x, y] một điểm nằm chắc chắn TRÊN vật thể đó (giữa thân nó), toạ độ 0..1 — x tính từ mép trái, y từ mép trên.
+- "single": true khi ảnh có nhiều vật cùng loại mà chỉ sửa MỘT (engine sẽ chọn theo "point").
+- "extra": [[x0, y0, x1, y1], …] (chỉ cho remove, tối đa 3 khung, 0..1) — phần dính liền vật thể mà KHÔNG thuộc về nó nhưng phải mất theo: bóng đổ trên sàn, hình phản chiếu. Khung ôm sát phần đó. Không có thì bỏ trống.
+- "box": [x0, y0, x1, y1] (0..1) khi phải vẽ THÊM vào chỗ chưa có vật thể nào, hoặc vùng cần sửa không phải một vật thể rõ ràng. Khung vừa đủ, đừng trùm cả ảnh.
+Sửa vật có sẵn thì luôn cho CẢ "target" lẫn "point".
+
+Luật: ít bước nhất có thể, tối đa ${AUTO_MAX_STEPS}; việc chỉ cần chỉnh màu thì dùng adjust chứ đừng vẽ lại; thay / đổi một vật = MỘT bước inpaint trên chính vật đó (không cần remove trước). Nếu các công cụ trên không làm được yêu cầu (đổi cả bối cảnh, đổi tư thế, thêm chữ…) thì trả "steps": [] và nói rõ lý do trong "why".
+
+Hãy NHÌN ảnh rồi trả lời CHỈ bằng đúng một khối JSON, không thêm chữ nào khác:
+{"steps":[{"tool":"…","target":"…","point":[0.5,0.5],"single":false,"extra":[],"box":null,"prompt":"…","label":"một câu tiếng Việt: bước này làm gì"}],"why":"một hai câu tiếng Việt: sẽ làm gì, cần lưu ý gì"}`;
+}
+
+/** Đọc câu trả lời của trợ lý thành kế hoạch. Server (runAutoStart) mới là nơi lọc chặt từng trường. */
+export function parseAutoPlan(text: string): AutoPlan {
+  const m = text.match(/\{[\s\S]*\}/);
+  let p: { steps?: unknown; why?: unknown } | null = null;
+  try { p = m ? JSON.parse(m[0]) as { steps?: unknown; why?: unknown } : null; } catch { /* báo lỗi bên dưới */ }
+  if (!p) throw new Error(`Trợ lý trả lời không đúng dạng: ${text.slice(0, 200)}`);
+  const steps = (Array.isArray(p.steps) ? p.steps : []).filter((x): x is AutoStep => !!x && typeof x === 'object' && typeof (x as AutoStep).tool === 'string');
+  return { steps: steps.slice(0, AUTO_MAX_STEPS), why: typeof p.why === 'string' ? p.why.slice(0, 600) : '' };
+}
+
+/** "Làm giúp": trợ lý xem ảnh + yêu cầu, viết chuỗi bước cho engine tự chạy. */
+export async function planAuto(doc: string, v: number, w: number, h: number, wish: string, ready: Record<string, boolean>, signal: AbortSignal): Promise<AutoPlan> {
+  return parseAutoPlan(await ask(autoPlanQuestion(wish, w, h, ready), [await attach(doc, v, 'anh-dang-sua.jpg')], signal));
 }
 
 /** Trợ lý so ảnh trước / sau một bước sửa và nhận xét. Trả chữ Markdown ngắn. */

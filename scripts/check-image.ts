@@ -9,6 +9,7 @@
 //    "pixel ngoài vùng tô không đổi một bit".
 
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,6 +89,17 @@ async function circleMask(w: number, h: number, cx: number, cy: number, r: numbe
   return (await sharp(Buffer.from(svg)).png().toBuffer()).toString('base64');
 }
 
+/** Đỉnh VRAM (MB, cả máy — gồm cả phần Windows đang dùng) trong lúc một công cụ
+ *  chạy: hỏi nvidia-smi mỗi giây. Máy không có card thì trả null. */
+function vramPeak(): { stop: () => number | null } {
+  let peak: number | null = null;
+  const sample = () => execFile('nvidia-smi', ['--query-gpu=memory.used', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 5000 },
+    (err, out) => { const n = err ? NaN : Number(String(out).trim().split(/\r?\n/)[0]); if (Number.isFinite(n)) peak = Math.max(peak ?? 0, n); });
+  sample();
+  const t = setInterval(sample, 1000);
+  return { stop: () => { clearInterval(t); return peak; } };
+}
+
 async function waitJob(id: string, label: string): Promise<ReturnType<typeof runPoll>> {
   let last = '';
   for (;;) {
@@ -150,12 +162,14 @@ async function main(): Promise<void> {
     const cases: [string, BuildInput][] = [
       ['remove (cpu)', { ...common, tool: 'remove', mask: 'devbox/m.png', device: 'cpu' }],
       ['remove (gpu)', { ...common, tool: 'remove', mask: 'devbox/m.png', device: 'cuda', vramMb: 24000 }],
+      ['remove (gpu nhỏ 3 GB)', { ...common, tool: 'remove', mask: 'devbox/m.png', device: 'cuda', vramMb: 3072 }],
       ['cutout', { ...common, tool: 'cutout', device: 'cpu' }],
       ['upscale ×2', { ...common, tool: 'upscale', device: 'cpu', options: { scale: 2 } }],
       ['upscale ×4', { ...common, tool: 'upscale', device: 'cpu', options: { scale: 4 } }],
       ['upscale nhanh', { ...common, tool: 'upscale', device: 'cpu', options: { scale: 2, quality: 'fast' } }],
       ['inpaint sd15 (cpu, LCM)', { ...common, tool: 'inpaint', mask: 'devbox/m.png', prompt: 'a cat', device: 'cpu' }],
       ['inpaint sd15 (gpu)', { ...common, tool: 'inpaint', mask: 'devbox/m.png', prompt: 'a cat', device: 'cuda', vramMb: 8000 }],
+      ['inpaint sd15 (gpu nhỏ 3 GB)', { ...common, tool: 'inpaint', mask: 'devbox/m.png', prompt: 'a cat', device: 'cuda', vramMb: 3072 }],
       ['inpaint qwen (gpu)', { ...common, tool: 'inpaint', mask: 'devbox/m.png', prompt: 'a cat', device: 'cuda', vramMb: 24000, hasEditPack: true }],
       ['harmonize', { ...common, tool: 'harmonize', mask: 'devbox/m.png', device: 'cpu', options: { strength: 0.4 } }],
       ['edit cả ảnh (gpu)', { ...common, tool: 'edit', prompt: 'make it night', device: 'cuda', vramMb: 24000, hasEditPack: true }],
@@ -165,6 +179,14 @@ async function main(): Promise<void> {
       ['select bằng tên', { ...common, tool: 'select', device: 'cpu', options: { text: 'dog' } }],
     ];
     for (const [name, input] of cases) checkGraph(name, info, input);
+    // Tầng "GPU nhỏ" phải thật sự khác tầng GPU lớn (số chốt ở comfy/GPU-3GB-HANDOFF.md).
+    const pick = (vramMb: number, tool: ToolId, cls: string, key: string) =>
+      Object.values(buildGraph({ ...common, tool, mask: 'devbox/m.png', prompt: 'x', device: 'cuda', vramMb }).prompt).find((n) => n.class_type === cls)?.inputs[key];
+    assert.deepEqual([pick(3072, 'inpaint', 'DevBoxCropRegion', 'target'), pick(8000, 'inpaint', 'DevBoxCropRegion', 'target')], [512, 768]);
+    assert.deepEqual([pick(3072, 'inpaint', 'KSampler', 'steps'), pick(8000, 'inpaint', 'KSampler', 'steps')], [20, 28]);
+    assert.deepEqual([pick(3072, 'remove', 'DevBoxCropRegion', 'target'), pick(8000, 'remove', 'DevBoxCropRegion', 'target')], [1024, 1536]);
+    assert.deepEqual([pick(3072, 'select', 'SAM3_Detect', 'refine_iterations'), pick(8000, 'select', 'SAM3_Detect', 'refine_iterations')], [1, 2]);
+    ok('tầng GPU nhỏ: vẽ 512 / 20 bước, xoá 1024, chọn 1 vòng');
 
     if (RUN) {
       console.log('\nChạy thật');
@@ -189,26 +211,28 @@ async function main(): Promise<void> {
         const state = view.tools.find((x) => x.id === t.tool)!;
         if (!state.ready) { console.log(`  – ${t.tool}: bỏ qua (${state.reason})`); continue; }
         const t0 = Date.now();
+        const vram = vramPeak();
         const { id } = await runStart({ doc: doc.id, v: 0, tool: t.tool, ...t.body });
         const j = await waitJob(id, t.tool);
-        const secs = ((Date.now() - t0) / 1000).toFixed(1);
+        const peak = vram.stop();
+        const secs = `${((Date.now() - t0) / 1000).toFixed(1)}s${peak !== null ? ` · đỉnh VRAM ${peak} MB` : ''}`;
         if (j.status !== 'done') {
           bad(`${t.tool}: ${j.status} — ${j.error}`);
           console.log(engineView().log.slice(-12).map((l) => `      | ${l}`).join('\n'));
           continue;
         }
-        if (t.tool === 'select') { ok(`select → có mask (${secs}s)`); continue; }
+        if (t.tool === 'select') { ok(`select → có mask (${secs})`); continue; }
         const v = j.version!;
         const out = await _readVersion(doc.id, v.v);
         if (KEEP) { await fs.mkdir(KEEP, { recursive: true }); await fs.writeFile(path.join(KEEP, `${t.tool}.png`), out); }
         const def = TOOLS.find((x) => x.id === t.tool)!;
-        if (t.tool === 'upscale') { assert.deepEqual([v.w, v.h], [1800, 1200]); ok(`upscale → 1800×1200 (${secs}s)`); continue; }
+        if (t.tool === 'upscale') { assert.deepEqual([v.w, v.h], [1800, 1200]); ok(`upscale → 1800×1200 (${secs})`); continue; }
         if (t.tool === 'cutout') {
           assert.equal(v.alpha, true);
           const px = await sharp(out).ensureAlpha().raw().toBuffer();
           const centre = px[(300 * 900 + 450) * 4 + 3], corner = px[(5 * 900 + 5) * 4 + 3];
           console.log(`    alpha tâm hình tròn = ${centre}, góc ảnh = ${corner}`);
-          ok(`cutout → ảnh có alpha (${secs}s)`);
+          ok(`cutout → ảnh có alpha (${secs})`);
           continue;
         }
         assert.deepEqual([v.w, v.h], [900, 600], 'công cụ có mask không được đổi cỡ ảnh');
@@ -225,8 +249,8 @@ async function main(): Promise<void> {
           }
           if (diffFar) bad(`${t.tool}: ${diffFar} pixel NGOÀI vùng tô bị đổi`);
           else if (!diffIn) bad(`${t.tool}: vùng tô không đổi gì`);
-          else ok(`${t.tool} → đổi ${diffIn} px trong vùng tô, 0 px ngoài (${secs}s)`);
-        } else ok(`${t.tool} xong (${secs}s)`);
+          else ok(`${t.tool} → đổi ${diffIn} px trong vùng tô, 0 px ngoài (${secs})`);
+        } else ok(`${t.tool} xong (${secs})`);
       }
     }
     if (!process.argv.includes('--leave')) await stopEngine();

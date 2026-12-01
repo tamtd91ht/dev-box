@@ -13,7 +13,7 @@
 //     model chỉ thấy vùng quanh mask ở độ phân giải nó làm tốt, và pixel ngoài
 //     viền mask của ảnh trả về giữ nguyên ảnh gốc.
 
-import { MODELS, type Device, type RunOptions, type ToolId } from './image';
+import { MODELS, gpuTier, type Device, type RunOptions, type ToolId } from './image';
 
 type Ref = [string, number];
 type Input = string | number | boolean | Ref;
@@ -81,10 +81,11 @@ function remove(b: Builder, i: BuildInput): Graph {
   const img = b.add('LoadImage', { image: i.image });
   const mask = loadMask(b, i.mask!);
   // LaMa là mạng tích chập thuần: không cần phóng vùng nhỏ lên (upscale=false),
-  // chỉ thu vùng quá lớn về cỡ CPU kham nổi.
+  // chỉ thu vùng quá lớn về cỡ máy kham nổi (GPU nhỏ: 1536 tràn VRAM, xem
+  // comfy/GPU-3GB-HANDOFF.md).
   const crop = b.add('DevBoxCropRegion', {
     image: o(img), mask, context: clamp(i.options.context, 1.2, 3, 2), min_pad: 64,
-    target: i.device === 'cuda' ? 1536 : 1024, upscale: false, multiple: 8,
+    target: gpuTier(i.device, i.vramMb) === 'big' ? 1536 : 1024, upscale: false, multiple: 8,
   });
   const model = b.add('DevBoxLoadInpaintModel', { name: MODELS.lama.file }, 'Nạp model xoá vật thể');
   const fill = b.add('DevBoxLama', { model: o(model), image: o(crop, 0), mask: o(crop, 1), grow: 8 }, 'Dựng lại nền');
@@ -119,12 +120,16 @@ function upscale(b: Builder, i: BuildInput): Graph {
 
 function sd15(b: Builder, i: BuildInput, denoise: number): Graph {
   const cpu = i.device !== 'cuda';
+  // GPU nhỏ (đo trên GTX 1050 3 GB, comfy/GPU-3GB-HANDOFF.md): 768 thì model
+  // không nằm trọn trong VRAM, mỗi bước ~4 s (chậm hơn cả CPU chạy LCM) → vẽ ở
+  // 512. KHÔNG dùng bản LCM cho GPU nhỏ dù nhanh gấp 3: nó vẽ sai ý rõ rệt.
+  const small = gpuTier(i.device, i.vramMb) === 'small';
   const img = b.add('LoadImage', { image: i.image });
   const mask = loadMask(b, i.mask!);
   const crop = b.add('DevBoxCropRegion', {
     image: o(img), mask, context: clamp(i.options.context, 1.2, 3, 1.6), min_pad: 48,
-    // SD 1.5 học ở 512; GPU đủ sức chạy 768 cho chi tiết mịn hơn.
-    target: cpu ? 512 : 768, upscale: true, multiple: 8,
+    // SD 1.5 học ở 512; GPU lớn đủ sức chạy 768 cho chi tiết mịn hơn.
+    target: cpu || small ? 512 : 768, upscale: true, multiple: 8,
   });
   // CPU: bản LCM gộp sẵn — 6 bước thay vì 28, đổi một chút chi tiết lấy ~4× tốc độ.
   const ckpt = b.add('CheckpointLoaderSimple', { ckpt_name: (cpu ? MODELS.sd15InpaintLcm : MODELS.sd15Inpaint).file }, 'Nạp model vẽ');
@@ -140,7 +145,7 @@ function sd15(b: Builder, i: BuildInput, denoise: number): Graph {
   const sample = b.add('KSampler', {
     model, seed: seedOf(i.options), positive: o(cond, 0), negative: o(cond, 1), latent_image: o(cond, 2), denoise,
     ...(cpu ? { steps: 6, cfg: 1.5, sampler_name: 'lcm', scheduler: 'sgm_uniform' }
-            : { steps: 28, cfg: 6.5, sampler_name: 'dpmpp_2m', scheduler: 'karras' }),
+            : { steps: small ? 20 : 28, cfg: 6.5, sampler_name: 'dpmpp_2m', scheduler: 'karras' }),
   }, 'Vẽ');
   const dec = b.add('VAEDecode', { samples: o(sample), vae: o(ckpt, 2) }, 'Giải mã');
   const st = b.add('DevBoxStitch', { stitch: o(crop, 2), image: o(dec), grow: 6, feather: 12, color_match: true }, 'Dán lại + khớp màu');
@@ -218,9 +223,9 @@ function select(b: Builder, i: BuildInput): Graph {
   const pts = (i.options.points ?? []).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y), neg: !!p.neg }));
   const text = (i.options.text ?? '').trim();
   const inputs: Record<string, Input> = {
-    // Mỗi vòng tinh chỉnh là một lượt chạy lại CẢ model trên ảnh (~40s trên CPU):
-    // CPU chỉ chạy một lượt, GPU thừa sức chạy hai cho mép sạch hơn.
-    model: o(ckpt, 0), image: o(img), threshold: 0.5, refine_iterations: i.device === 'cuda' ? 2 : 1, individual_masks: false,
+    // Mỗi vòng tinh chỉnh là một lượt chạy lại CẢ model trên ảnh (~40s trên CPU,
+    // ~5s trên GTX 1050): CPU và GPU nhỏ chạy một lượt, GPU lớn chạy hai cho mép sạch hơn.
+    model: o(ckpt, 0), image: o(img), threshold: 0.5, refine_iterations: gpuTier(i.device, i.vramMb) === 'big' ? 2 : 1, individual_masks: false,
   };
   const posPts = pts.filter((p) => !p.neg).map(({ x, y }) => ({ x, y }));
   const negPts = pts.filter((p) => p.neg).map(({ x, y }) => ({ x, y }));

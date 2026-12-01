@@ -18,8 +18,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import sharp, { type Metadata, type Sharp } from 'sharp';
 import {
-  IMAGE_EXT_RE, MAX_PIXELS, MAX_UPLOAD_BYTES, TOOLS,
-  type BasicOp, type DocView, type JobStatus, type JobView, type RunOptions, type ToolId, type VersionView,
+  AUTO_MAX_STEPS, IMAGE_EXT_RE, MAX_PIXELS, MAX_UPLOAD_BYTES, TOOLS, gpuTier,
+  type AutoStep, type BasicOp, type DocView, type JobStatus, type JobView, type RunOptions, type ToolId, type VersionView,
 } from './image';
 import { ENGINE_DIR, ensureRunning, hardware, hold, packReady, toolState } from './imageEngine';
 import { useQwen } from './imageWorkflows';
@@ -277,6 +277,14 @@ interface Job {
   promptId: string | null;
   cancel: boolean;
   base: string | null;
+  /** "Làm giúp": chuỗi bước trợ lý đã lập — chạy lần lượt trong MỘT job. */
+  auto: AutoStep[] | null;
+  /** Mọi phiên bản job này tạo ra, theo thứ tự (job thường: một; auto: mỗi bước một). */
+  versions: VersionView[];
+  /** Ghi chú cho người dùng khi job xong (auto: vùng nào đã chọn bằng cách nào…). */
+  note: string | null;
+  /** auto: "Bước 2/3 · Xoá vật thể" — ghép trước `stage` khi trả về renderer. */
+  stagePrefix: string;
 }
 
 interface JobStore { jobs: Map<string, Job>; tail: Promise<void>; lastFamily?: string }
@@ -290,9 +298,9 @@ function needJob(id: unknown): Job {
 }
 
 const jobView = (j: Job): JobView => ({
-  id: j.id, status: j.status, stage: j.stage, progress: j.progress, preview: j.preview, error: j.error,
+  id: j.id, status: j.status, stage: j.stagePrefix ? `${j.stagePrefix} · ${j.stage}` : j.stage, progress: j.progress, preview: j.preview, error: j.error,
   seconds: Math.round(((j.endedAt ?? Date.now()) - (j.startedAt ?? j.createdAt)) / 1000),
-  version: j.version, mask: !!j.maskOut,
+  version: j.version, mask: !!j.maskOut, versions: j.versions, note: j.note,
 });
 
 function finish(job: Job, status: JobStatus, error: string | null): void {
@@ -327,14 +335,18 @@ export async function runStart(body: Record<string, unknown>): Promise<{ id: str
     if (ver.w * k * ver.h * k > MAX_PIXELS) throw new Error(`Phóng ×${k} ra ${ver.w * k}×${ver.h * k} — vượt ${MAX_PIXELS / 1e6} MP. Thu nhỏ hoặc cắt bớt trước.`);
   }
 
+  return enqueue({ doc: doc.id, v: ver.v, tool, prompt, options, mask, auto: null });
+}
+
+function enqueue(init: Pick<Job, 'doc' | 'v' | 'tool' | 'prompt' | 'options' | 'mask' | 'auto'>): { id: string } {
   const s = jobs();
   const now = Date.now();
   for (const [id, j] of s.jobs) if (j.endedAt && now - j.endedAt > KEEP_JOB_MS) s.jobs.delete(id);
   const job: Job = {
     id: `img_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
-    doc: doc.id, v: ver.v, tool, prompt, options, mask, status: 'queued', stage: 'Chờ lượt', progress: null,
+    ...init, status: 'queued', stage: 'Chờ lượt', progress: null,
     preview: 0, previewBuf: null, previewType: 'image/jpeg', error: null, createdAt: now, startedAt: null, endedAt: null,
-    version: null, maskOut: null, promptId: null, cancel: false, base: null,
+    version: null, maskOut: null, promptId: null, cancel: false, base: null, versions: [], note: null, stagePrefix: '',
   };
   s.jobs.set(job.id, job);
   // Mỗi lúc một job: engine chỉ có một CPU/GPU, chạy song song chỉ tổ tranh RAM.
@@ -478,9 +490,15 @@ async function runGraph(job: Job, base: string, graph: Graph): Promise<Buffer> {
     }, 2500);
     await finished;
 
-    const h = await fetch(`${base}/history/${job.promptId}`, { signal: AbortSignal.timeout(20_000) });
-    const hist = await h.json() as Record<string, { outputs?: Record<string, { images?: { filename: string; subfolder: string; type: string }[] }> }>;
-    const img = hist[job.promptId]?.outputs?.[graph.out]?.images?.[0];
+    // Tin "xong" trên WS có thể tới TRƯỚC khi engine ghi kết quả vào /history
+    // (đã gặp trên GTX 1050: job báo "không trả ảnh" dù ảnh ra đủ) — hỏi lại vài lượt.
+    type Hist = Record<string, { outputs?: Record<string, { images?: { filename: string; subfolder: string; type: string }[] }> }>;
+    let img: { filename: string; subfolder: string; type: string } | undefined;
+    for (let i = 0; i < 12 && !img; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 500));
+      const h = await fetch(`${base}/history/${job.promptId}`, { signal: AbortSignal.timeout(20_000) });
+      img = (await h.json() as Hist)[job.promptId]?.outputs?.[graph.out]?.images?.[0];
+    }
     if (!img) throw new Error('Engine chạy xong nhưng không trả ảnh.');
     const q = new URLSearchParams({ filename: img.filename, subfolder: img.subfolder, type: img.type });
     const res = await fetch(`${base}/view?${q}`, { signal: AbortSignal.timeout(120_000) });
@@ -492,7 +510,11 @@ async function runGraph(job: Job, base: string, graph: Graph): Promise<Buffer> {
   }
 }
 
-const OOM_RE = /out of memory|not enough memory|bad allocation|DefaultCPUAllocator|CUDA out|Allocation on device/i;
+/** Tầng máy phải bảo engine nhả model công cụ trước khi nạp model công cụ sau:
+ *  CPU (engine tưởng RAM còn nhiều) và GPU nhỏ (không đủ chỗ cho hai model). */
+const FREE_ON_SWITCH = new Set(['cpu', 'small']);
+
+const OOM_RE =/out of memory|not enough memory|bad allocation|DefaultCPUAllocator|CUDA out|Allocation on device/i;
 
 /** runGraph + MỘT lần thử lại khi hết bộ nhớ: bảo engine nhả hết model đang giữ
  *  (của công cụ chạy trước đó) rồi chạy lại — trên máy ít RAM, lượt đầu sau khi
@@ -583,25 +605,23 @@ function dilate(src: Buffer, w: number, h: number, r: number): Buffer {
 const rawPng = (raw: Buffer, width: number, height: number, channels: 1 | 3 | 4) =>
   sharp(raw, { raw: { width, height, channels } }).png({ compressionLevel: 1 }).toBuffer();
 
-async function execute(job: Job): Promise<void> {
-  if (job.endedAt) return; // đã huỷ lúc còn xếp hàng
-  const release = hold();
-  job.startedAt = Date.now();
-  job.status = 'starting';
-  job.stage = 'Khởi động engine (lần đầu mất chừng nửa phút)…';
-  try {
-    const { ver, file } = await versionOf(job.doc, job.v);
-    const base = await ensureRunning();
-    job.base = base;
+/** Một lượt chạy một công cụ trên một phiên bản. Job thường có đúng một task;
+ *  job "Làm giúp" chạy nhiều task nối nhau (chọn vật thể → xoá → …). */
+interface Task { tool: ToolId; v: number; mask: Buffer | null; prompt: string; options: RunOptions; tag: string }
+
+/** Chạy `t` trong engine. Trả phiên bản mới — hoặc, với 'select', mask 0/255 cỡ ảnh. */
+async function runTask(job: Job, base: string, t: Task): Promise<{ version: VersionView | null; mask: Buffer | null }> {
+  {
+    const { ver, file } = await versionOf(job.doc, t.v);
     const { device, gpu } = hardware();
     const hasEditPack = packReady('edit');
     // Trên CPU, "VRAM" của engine chính là RAM máy và nó tưởng còn rất nhiều,
     // nên giữ nguyên model của công cụ trước khi nạp model công cụ sau → hết
     // RAM. Đổi sang họ model khác thì bảo nó nhả hết TRƯỚC khi chạy.
-    const family = job.tool === 'remove' ? 'lama' : job.tool === 'cutout' ? 'birefnet' : job.tool === 'upscale' ? `esrgan-${job.options.quality ?? 'best'}`
-      : job.tool === 'select' ? 'sam' : job.tool === 'edit' || useQwen({ device, hasEditPack }) ? 'qwen' : 'sd15';
+    const family = t.tool === 'remove' ? 'lama' : t.tool === 'cutout' ? 'birefnet' : t.tool === 'upscale' ? `esrgan-${t.options.quality ?? 'best'}`
+      : t.tool === 'select' ? 'sam' : t.tool === 'edit' || useQwen({ device, hasEditPack }) ? 'qwen' : 'sd15';
     const js = jobs();
-    if (device === 'cpu' && js.lastFamily && js.lastFamily !== family) {
+    if (FREE_ON_SWITCH.has(gpuTier(device, gpu?.vramMb ?? 0)) && js.lastFamily && js.lastFamily !== family) {
       job.stage = 'Giải phóng model của công cụ trước';
       await fetch(`${base}/free`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -620,13 +640,13 @@ async function execute(job: Job): Promise<void> {
     const rgbRaw = await src.clone().removeAlpha().raw().toBuffer();
     const rgb = () => sharp(rgbRaw, { raw: { width: ver.w, height: ver.h, channels: 3 } });
     const alpha = ver.alpha ? await src.clone().extractChannel('alpha').toColourspace('b-w').raw().toBuffer() : null;
-    const common = { tool: job.tool, prompt: job.prompt, options: job.options, device, vramMb: gpu?.vramMb ?? 0, hasEditPack };
-    const tag = job.id;
+    const common = { tool: t.tool, prompt: t.prompt, options: t.options, device, vramMb: gpu?.vramMb ?? 0, hasEditPack };
+    const tag = t.tag;
     let result: Sharp;
 
-    if (job.mask) {
+    if (t.mask) {
       // ── công cụ có mask: chỉ gửi cửa sổ quanh vùng tô ──
-      const { raw: maskRaw, box } = await normalizeMask(job.mask, ver.w, ver.h);
+      const { raw: maskRaw, box } = await normalizeMask(t.mask, ver.w, ver.h);
       const win = workWindow(box, ver.w, ver.h);
       const winMask = await gray(maskRaw, ver.w, ver.h).extract(win).toColourspace('b-w').raw().toBuffer();
       const winRgb = await rgb().extract(win).raw().toBuffer();
@@ -648,26 +668,20 @@ async function execute(job: Job): Promise<void> {
       const patch = await rawPng(merged, win.width, win.height, 3);
       result = sharp(await rgb().composite([{ input: patch, left: win.left, top: win.top }]).png({ compressionLevel: 1 }).toBuffer());
       if (alpha) result = result.joinChannel(alpha, { raw: { width: ver.w, height: ver.h, channels: 1 } });
-    } else if (job.tool === 'cutout' || job.tool === 'select') {
+    } else if (t.tool === 'cutout' || t.tool === 'select') {
       // ── công cụ trả mask: phân tích trên ảnh thu nhỏ, mask phóng lại cỡ gốc ──
       const k = Math.min(1, ANALYZE_MAX / Math.max(ver.w, ver.h));
       const small = await rgb().resize(Math.round(ver.w * k), Math.round(ver.h * k), { fit: 'fill' }).png({ compressionLevel: 1 }).toBuffer();
-      const options = job.tool === 'select'
-        ? { ...job.options, points: (job.options.points ?? []).map((p) => ({ ...p, x: p.x * k, y: p.y * k })) }
-        : job.options;
+      const options = t.tool === 'select'
+        ? { ...t.options, points: (t.options.points ?? []).map((p) => ({ ...p, x: p.x * k, y: p.y * k })) }
+        : t.options;
       const out = await runGraphSafe(job, base, buildGraph({ ...common, options, image: await upload(base, small, `${tag}-i.png`) }));
       job.stage = 'Hoàn thiện';
       const m = sharp(out).removeAlpha().greyscale().resize(ver.w, ver.h, { fit: 'fill', kernel: 'cubic' });
-      if (job.tool === 'select') {
-        const maskFile = path.join(docDir(job.doc), `mask-${job.id}.png`);
-        await fs.writeFile(maskFile, await m.threshold(128).png().toBuffer());
-        job.maskOut = maskFile;
-        finish(job, 'done', null);
-        return;
-      }
+      if (t.tool === 'select') return { version: null, mask: await m.threshold(128).toColourspace('b-w').raw().toBuffer() };
       const matte = await m.toColourspace('b-w').raw().toBuffer();
       const cut = rgb().joinChannel(matte, { raw: { width: ver.w, height: ver.h, channels: 1 } });
-      const bg = job.options.background ?? 'transparent';
+      const bg = t.options.background ?? 'transparent';
       if (bg === 'transparent') result = cut;
       else if (bg === 'blur') {
         const blurred = await rgb().blur(Math.max(6, Math.round(Math.max(ver.w, ver.h) / 90))).png({ compressionLevel: 1 }).toBuffer();
@@ -679,7 +693,7 @@ async function execute(job: Job): Promise<void> {
     } else {
       // ── công cụ cả-ảnh: làm nét, sửa theo câu lệnh ──
       let input = rgb();
-      if (job.tool === 'edit' && ver.w * ver.h > EDIT_MAX_PIXELS) {
+      if (t.tool === 'edit' && ver.w * ver.h > EDIT_MAX_PIXELS) {
         const k = Math.sqrt(EDIT_MAX_PIXELS / (ver.w * ver.h));
         input = input.resize(Math.round(ver.w * k), Math.round(ver.h * k), { fit: 'fill' });
       }
@@ -694,9 +708,35 @@ async function execute(job: Job): Promise<void> {
       }
     }
 
-    const def = TOOLS.find((t) => t.id === job.tool);
-    const label = `${def?.label ?? job.tool}${job.prompt ? ` — ${job.prompt.slice(0, 40)}` : ''}`;
-    job.version = await addVersion(job.doc, result, label);
+    const def = TOOLS.find((x) => x.id === t.tool);
+    const label = `${def?.label ?? t.tool}${t.prompt ? ` — ${t.prompt.slice(0, 40)}` : ''}`;
+    return { version: await addVersion(job.doc, result, label), mask: null };
+  }
+}
+
+async function execute(job: Job): Promise<void> {
+  if (job.endedAt) return; // đã huỷ lúc còn xếp hàng
+  const release = hold();
+  job.startedAt = Date.now();
+  job.status = 'starting';
+  try {
+    if (job.auto) {
+      await executeAuto(job);
+    } else {
+      job.stage = 'Khởi động engine (lần đầu mất chừng nửa phút)…';
+      const base = await ensureRunning();
+      job.base = base;
+      const r = await runTask(job, base, { tool: job.tool, v: job.v, mask: job.mask, prompt: job.prompt, options: job.options, tag: job.id });
+      if (r.mask) {
+        const { ver } = await versionOf(job.doc, job.v);
+        const maskFile = path.join(docDir(job.doc), `mask-${job.id}.png`);
+        await fs.writeFile(maskFile, await gray(r.mask, ver.w, ver.h).png().toBuffer());
+        job.maskOut = maskFile;
+      } else if (r.version) {
+        job.version = r.version;
+        job.versions = [r.version];
+      }
+    }
     finish(job, 'done', null);
   } catch (e) {
     const msg = (e as Error).message || 'Lỗi không rõ';
@@ -708,6 +748,171 @@ async function execute(job: Job): Promise<void> {
     release();
     void dropUploads(job.id);
   }
+}
+
+// ── "Làm giúp": chạy chuỗi bước trợ lý đã lập ────────────────────────────────
+
+const unit = (v: unknown, lo: number, hi: number): number | null => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : null;
+};
+
+/** Kế hoạch từ trợ lý là DỮ LIỆU KHÔNG TIN ĐƯỢC (model viết ra) — lọc từng trường. */
+function parseSteps(raw: unknown): AutoStep[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new Error('Kế hoạch trống.');
+  if (raw.length > AUTO_MAX_STEPS) throw new Error(`Kế hoạch quá dài (tối đa ${AUTO_MAX_STEPS} bước).`);
+  const tools = new Set(['remove', 'inpaint', 'harmonize', 'cutout', 'upscale', 'adjust']);
+  return raw.map((r, i) => {
+    const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+    if (!tools.has(String(o.tool))) throw new Error(`Bước ${i + 1}: công cụ "${String(o.tool)}" không chạy tự động được.`);
+    const step: AutoStep = { tool: o.tool as AutoStep['tool'] };
+    // Tên vật thể đi vào prompt của SAM — chỉ ASCII in được, ngắn.
+    if (typeof o.target === 'string') step.target = o.target.replace(/[^\x20-\x7e]/g, ' ').trim().slice(0, 80) || undefined;
+    if (Array.isArray(o.point) && o.point.length === 2) {
+      const [x, y] = [unit(o.point[0], 0, 1), unit(o.point[1], 0, 1)];
+      if (x !== null && y !== null) step.point = [x, y];
+    }
+    step.single = o.single === true;
+    if (Array.isArray(o.box) && o.box.length === 4) {
+      const b = o.box.map((v) => unit(v, 0, 1));
+      if (b.every((v) => v !== null)) {
+        const [x0, y0, x1, y1] = b as number[];
+        if (x1 - x0 >= 0.01 && y1 - y0 >= 0.01) step.box = [x0, y0, x1, y1];
+      }
+    }
+    if (step.tool === 'remove' && Array.isArray(o.extra)) {
+      const boxes = o.extra.slice(0, 3).map((b) => (Array.isArray(b) && b.length === 4 ? b.map((v) => unit(v, 0, 1)) : null))
+        .filter((b): b is number[] => !!b && b.every((v) => v !== null) && b[2] - b[0] >= 0.005 && b[3] - b[1] >= 0.005);
+      if (boxes.length) step.extra = boxes as [number, number, number, number][];
+    }
+    if (typeof o.prompt === 'string') step.prompt = o.prompt.replace(/[^\x20-\x7e]/g, ' ').trim().slice(0, 1500);
+    const st = unit(o.strength, 0.15, 0.75);
+    if (st !== null) step.strength = st;
+    if (o.adjust && typeof o.adjust === 'object') {
+      const a = o.adjust as Record<string, unknown>;
+      const pick = (k: string) => Math.round(unit(a[k], -100, 100) ?? 0);
+      step.adjust = { brightness: pick('brightness'), contrast: pick('contrast'), saturation: pick('saturation'), warmth: pick('warmth'), sharpen: pick('sharpen') };
+    }
+    if (typeof o.background === 'string' && /^(transparent|white|black|blur|#[0-9a-f]{6})$/i.test(o.background)) step.background = o.background;
+    if (o.scale === 4) step.scale = 4;
+    if (typeof o.label === 'string') step.label = o.label.trim().slice(0, 120);
+    const needsRegion = step.tool === 'remove' || step.tool === 'inpaint' || step.tool === 'harmonize';
+    if (needsRegion && !step.target && !step.point && !step.box) throw new Error(`Bước ${i + 1}: không biết sửa ở vùng nào.`);
+    if (step.tool === 'inpaint' && !step.prompt) throw new Error(`Bước ${i + 1}: thiếu mô tả thứ cần vẽ.`);
+    if (step.tool === 'adjust' && !Object.values(step.adjust ?? {}).some((v) => v)) throw new Error(`Bước ${i + 1}: chỉnh màu mà không đổi gì.`);
+    return step;
+  });
+}
+
+export async function runAutoStart(body: Record<string, unknown>): Promise<{ id: string }> {
+  const steps = parseSteps(body.steps);
+  const { doc, ver } = await versionOf(body.doc, body.v);
+  const need = new Set<ToolId>();
+  for (const s of steps) {
+    if (s.tool !== 'adjust') need.add(s.tool);
+    if ((s.target || s.point) && s.tool !== 'cutout' && s.tool !== 'upscale' && s.tool !== 'adjust') need.add('select');
+  }
+  for (const id of need) {
+    const st = toolState(id);
+    // Thiếu "chọn vật thể" mà bước có sẵn khung chữ nhật thì vẫn chạy được.
+    if (!st.ready && !(id === 'select' && steps.every((s) => s.box || (!s.target && !s.point)))) {
+      throw new Error(`${id === 'select' ? 'Chọn vật thể' : TOOLS.find((t) => t.id === id)?.label ?? id}: ${st.reason ?? 'chưa sẵn sàng'}`);
+    }
+  }
+  return enqueue({ doc: doc.id, v: ver.v, tool: 'select', prompt: '', options: {}, mask: null, auto: steps });
+}
+
+/** Tỉ lệ pixel trắng của mask 0/255. */
+const coverage = (m: Buffer): number => { let n = 0; for (let i = 0; i < m.length; i++) if (m[i]) n++; return n / m.length; };
+
+/** Vùng sửa cho một bước: SAM theo tên → theo điểm → khung chữ nhật. Trả mask PNG + cách đã chọn. */
+async function autoRegion(job: Job, getBase: () => Promise<string>, step: AutoStep, v: number, tag: string): Promise<{ mask: Buffer; how: string }> {
+  const { ver } = await versionOf(job.doc, v);
+  const tries: { how: string; options: RunOptions }[] = [];
+  const byText = step.target ? { how: `tìm "${step.target}"`, options: { text: step.target } } : null;
+  const byPoint = step.point ? { how: 'chọn theo điểm trợ lý chỉ', options: { points: [{ x: step.point[0] * ver.w, y: step.point[1] * ver.h }] } } : null;
+  // Nhiều vật cùng loại mà chỉ sửa một: điểm trước (tên sẽ chọn TẤT CẢ).
+  for (const t of step.single ? [byPoint, byText] : [byText, byPoint]) if (t) tries.push(t);
+  if (tries.length && toolState('select').ready) {
+    const base = await getBase();
+    for (const [i, t] of tries.entries()) {
+      if (job.cancel) throw new Error('__cancelled');
+      job.stage = `Tìm vùng cần sửa (${t.how})`;
+      job.progress = null;
+      const r = await runTask(job, base, { tool: 'select', v, mask: null, prompt: '', options: t.options, tag: `${tag}r${i}` });
+      const cov = r.mask ? coverage(r.mask) : 0;
+      // Rỗng = không tìm thấy; phủ gần hết ảnh = SAM chọn nhầm cả khung hình.
+      if (!r.mask || cov < 0.0004 || cov > 0.85) continue;
+      // Nới mask theo cỡ vật thể: viền / bóng sát vật mà sót thì xoá để lại "ma",
+      // vẽ lại thì lộ đường cắt. SAM bám sát mép nên phải nới tay.
+      const side = Math.sqrt(cov * ver.w * ver.h);
+      const grow = Math.round(Math.min(48, Math.max(6, side * (step.tool === 'remove' ? 0.08 : 0.05))));
+      const grown = dilate(r.mask, ver.w, ver.h, grow);
+      // Bóng đổ / phản chiếu không thuộc vật thể nên SAM không chọn — trợ lý khoanh riêng, gộp vào.
+      for (const [x0, y0, x1, y1] of step.extra ?? []) {
+        const ex0 = Math.floor(x0 * ver.w), ex1 = Math.min(ver.w, Math.ceil(x1 * ver.w));
+        for (let y = Math.floor(y0 * ver.h), yEnd = Math.min(ver.h, Math.ceil(y1 * ver.h)); y < yEnd; y++) grown.fill(255, y * ver.w + ex0, y * ver.w + ex1);
+      }
+      return { mask: await gray(grown, ver.w, ver.h).png({ compressionLevel: 1 }).toBuffer(), how: `${t.how}${step.extra?.length ? ' + vùng bóng trợ lý khoanh' : ''}` };
+    }
+  }
+  if (step.box) {
+    const [x0, y0, x1, y1] = step.box;
+    const left = Math.round(x0 * ver.w), top = Math.round(y0 * ver.h);
+    const width = Math.max(8, Math.round((x1 - x0) * ver.w)), height = Math.max(8, Math.round((y1 - y0) * ver.h));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ver.w}" height="${ver.h}"><rect width="100%" height="100%" fill="black"/><rect x="${left}" y="${top}" width="${width}" height="${height}" rx="${Math.round(Math.min(width, height) * 0.12)}" fill="white"/></svg>`;
+    return { mask: await sharp(Buffer.from(svg)).png({ compressionLevel: 1 }).toBuffer(), how: 'khung trợ lý khoanh' };
+  }
+  throw new Error(`Không xác định được vùng "${step.target ?? step.label ?? step.tool}" trong ảnh — hãy tự tô vùng đó rồi chạy công cụ ${TOOLS.find((t) => t.id === step.tool)?.label ?? step.tool}.`);
+}
+
+async function executeAuto(job: Job): Promise<void> {
+  const steps = job.auto!;
+  const getBase = async (): Promise<string> => {
+    if (!job.base) {
+      job.stage = 'Khởi động engine (lần đầu mất chừng nửa phút)…';
+      job.base = await ensureRunning();
+    }
+    return job.base;
+  };
+  const notes: string[] = [];
+  let v = job.v;
+  for (const [i, step] of steps.entries()) {
+    if (job.cancel) throw new Error('__cancelled');
+    const def = TOOLS.find((t) => t.id === step.tool);
+    job.stagePrefix = `Bước ${i + 1}/${steps.length} · ${def?.label ?? 'Chỉnh màu'}`;
+    job.status = 'running';
+    job.progress = null;
+    const tag = `${job.id}-s${i}`;
+    let version: VersionView | null;
+    try {
+      if (step.tool === 'adjust') {
+        job.stage = 'Áp chỉnh màu';
+        version = await basicApply(job.doc, v, { type: 'adjust', ...step.adjust });
+      } else if (step.tool === 'cutout' || step.tool === 'upscale') {
+        const options: RunOptions = step.tool === 'cutout' ? { background: step.background ?? 'transparent' }
+          : { scale: step.scale ?? 2, quality: hardware().device === 'cuda' ? 'best' : 'fast' };
+        version = (await runTask(job, await getBase(), { tool: step.tool, v, mask: null, prompt: '', options, tag })).version;
+      } else {
+        const region = await autoRegion(job, getBase, step, v, tag);
+        notes.push(`${def?.label ?? step.tool}: ${region.how}`);
+        const options: RunOptions = step.tool === 'harmonize' ? { strength: step.strength ?? 0.4 } : {};
+        version = (await runTask(job, await getBase(), { tool: step.tool, v, mask: region.mask, prompt: step.prompt ?? '', options, tag })).version;
+      }
+    } catch (e) {
+      // Bước sau hỏng: các bước trước ĐÃ thành phiên bản — giữ lại, báo rõ dừng ở đâu.
+      if ((e as Error).message === '__cancelled' || job.cancel || job.versions.length === 0) throw e;
+      job.note = `Dừng ở bước ${i + 1}/${steps.length} (${def?.label ?? step.tool}): ${(e as Error).message}`;
+      job.stagePrefix = '';
+      return;
+    }
+    if (!version) throw new Error('Bước không trả về ảnh.');
+    job.versions.push(version);
+    job.version = version;
+    v = version.v;
+  }
+  job.stagePrefix = '';
+  job.note = notes.length ? notes.join(' · ') : null;
 }
 
 /** Đường dẫn file meta — cho script kiểm tra. */

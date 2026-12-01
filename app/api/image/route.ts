@@ -16,6 +16,8 @@
 //
 // Công cụ AI — job + poll (chạy lâu hơn hạn của cầu apiFetch):
 //   POST { action:'run', doc, v, tool, mask?, prompt?, options? } → { ok, result: { id } }
+//   POST { action:'auto', doc, v, steps } → { ok, result: { id } }   ("Làm giúp": chuỗi bước
+//        trợ lý lập — server tự tìm vùng rồi chạy lần lượt; poll như job thường)
 //   POST { action:'run.poll', id }          → { ok, result: JobView }
 //   POST { action:'run.cancel', id }        → { ok }
 //
@@ -27,7 +29,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { engineView, ensureRunning, installStart, packCancel, packDownload, stopEngine } from '@/lib/imageEngine';
 import {
-  basicApply, docGet, docOpen, docSave, docUpload, runCancel, runMask, runPoll, runPreview, runStart, versionImage,
+  basicApply, docGet, docOpen, docSave, docUpload, runAutoStart, runCancel, runMask, runPoll, runPreview, runStart, versionImage,
 } from '@/lib/imageServer';
 
 export const runtime = 'nodejs';
@@ -99,6 +101,8 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true, result: await basicApply(body?.doc, body?.v, body?.op) });
       case 'run':
         return NextResponse.json({ ok: true, result: await runStart(body ?? {}) });
+      case 'auto':
+        return NextResponse.json({ ok: true, result: await runAutoStart(body ?? {}) });
       case 'run.poll':
         return NextResponse.json({ ok: true, result: runPoll(body?.id) });
       case 'run.cancel':

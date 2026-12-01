@@ -1,102 +1,134 @@
-# Tab Ảnh trên máy NVIDIA 3 GB VRAM — bàn giao
+# Tab Ảnh trên máy NVIDIA 3 GB VRAM — số đo và những gì đã chốt
 
-Viết 2026-12-01 trên máy KHÔNG có GPU (Iris Xe). Mọi thứ dưới đây về GPU là đọc
-code + tài liệu, **chưa chạy thật**. Máy 3 GB là nơi đo và chốt số.
+Đo 2026-12-01 trên **GTX 1050 3 GB, driver 560.94, Windows 10** (Windows + app
+đang mở đã chiếm ~830 MB VRAM, nên engine thực có ~2,2 GB). Bản đầu của file này
+viết trên máy không có GPU và toàn là dự đoán; các mục dưới đây là số ĐO THẬT.
 
-Đọc trước: `lib/image.ts` (danh mục model/gói), `lib/imageEngine.ts` (vòng đời
-engine), `lib/imageWorkflows.ts` (graph từng công cụ), `lib/imageServer.ts`
-(job), `comfy/custom_nodes/devbox_nodes/__init__.py`, `scripts/image-engine-setup.cjs`,
-`scripts/check-image.ts`.
+Đọc trước: `lib/image.ts` (danh mục model/gói, `gpuTier`), `lib/imageEngine.ts`
+(vòng đời engine), `lib/imageWorkflows.ts` (graph từng công cụ),
+`lib/imageServer.ts` (job, "Làm giúp"), `comfy/custom_nodes/devbox_nodes/__init__.py`,
+`scripts/image-engine-setup.cjs`, `scripts/check-image.ts`, `scripts/check-image-auto.ts`.
 
-## 1. Lỗi gần như chắc chắn gặp đầu tiên: bản torch CUDA sai
+## 1. Bản torch CUDA — đã sửa
 
-`scripts/image-engine-setup.cjs` luôn cài torch từ index **cu130**. README của
-ComfyUI v0.46.4 (dòng "All Official Portable Downloads") ghi rõ: bản cu130 chỉ
-hỗ trợ **RTX 20 trở lên**; **GTX 10 và cũ hơn phải dùng cu126** (và ngược lại,
-không dùng cu126 cho card 20+). Card NVIDIA 3 GB gần như chắc là GTX 1050/1060
-3GB hoặc cũ hơn → torch cu130 sẽ không dùng được GPU.
+`cu130` KHÔNG chạy trên máy này: `torch.cuda.is_available()` = False, cảnh báo
+`cudaGetDeviceCount() returned cudaErrorNotSupported, likely using older driver`.
+`cu126` (torch 2.14.1) chạy được.
 
-Đã kiểm (HEAD index, 2026-12-01): `https://download.pytorch.org/whl/cu126` có
-wheel `torch-2.14.1+cu126-cp312-win_amd64`; cu130 cũng có 2.14.1.
+`scripts/image-engine-setup.cjs` giờ:
+- chọn index theo tên card (`OLD_CARD`: GTX 10xx/9xx/7xx/6xx, GT, MX1xx–3xx,
+  Quadro P/M/K, Titan X/Xp/Z, Tesla K/M/P → cu126; còn lại → cu130). GTX 16xx là
+  Turing nên đi cu130;
+- sau khi cài chạy một conv CUDA thật (`cudaSmoke`), hỏng thì thử index còn lại,
+  vẫn hỏng thì cài torch CPU và ghi `torchNote` vào `.devbox-engine.json`;
+- thử lại cả bản ĐANG cài → máy lỡ cài cu130 tự sửa khi bấm "Cài lại";
+- in phiên bản driver vào log cài.
 
-Việc cần làm:
-- Chọn index theo đời card (tên từ `nvidia-smi`): GTX 10xx / 9xx / 7xx, Quadro
-  P/M/K, Titan X(p) → cu126; còn lại → cu130.
-- Sau khi cài, **chạy thử một phép tính CUDA thật** (`torch.zeros(1).cuda()` +
-  một conv nhỏ), không chỉ `torch.cuda.is_available()`. Hỏng thì thử index còn
-  lại; vẫn hỏng thì cài torch CPU và ghi `torch: 'cpu'` kèm lý do vào
-  `data/comfyui/.devbox-engine.json` (`hardware()` trong `lib/imageEngine.ts`
-  đọc file này để quyết `device`).
-- cu126 cần driver NVIDIA đủ mới — in phiên bản driver vào log cài đặt.
+## 2. Số đo (ảnh thử 900×600, model đã nạp sẵn trừ khi ghi khác)
 
-## 2. Cái gì chạy được ở 3 GB (dự đoán — cần đo)
+| Công cụ | Trước (cấu hình "GPU lớn") | Sau (tầng GPU nhỏ) | Đỉnh VRAM cả máy | CPU (máy cũ) |
+|---|---|---|---|---|
+| Xoá vật thể (LaMa) | 4,1 s | 3,1 s | 612 MB | ~6 s |
+| Tách nền (BiRefNet 1024²) | 5,6 s | 5,6 s | 2868 MB | ~50 s |
+| Làm nét ×2 Nhanh | 2,5 s | 2,5 s | 628 MB | ~11 s |
+| Làm nét ×2 Đẹp nhất | — | 24,9 s | — | ~165 s |
+| Vẽ lại vùng chọn (SD 1.5) | 132 s | 34 s | 2358 MB | ~110 s |
+| Hài hoà | 130 s | 32 s | 2550 MB | ~170 s |
+| Bấm chọn (SAM 3.1, điểm) | 10–17 s | 5,6–6,5 s | 2040 MB | ~45 s |
+| Chọn theo tên | 23 s | 13 s | 2456 MB | — |
+| Sửa theo câu lệnh (Qwen) | khoá | khoá — dùng "Làm giúp" | — | — |
 
-| Công cụ | Model | Dự đoán ở 3 GB | Rủi ro |
-|---|---|---|---|
-| Xoá vật thể | LaMa 206 MB | chạy tốt | node tự viết KHÔNG qua bộ quản lý VRAM của ComfyUI (xem mục 3) |
-| Tách nền | BiRefNet 444 MB, chạy ở 1024² | sát ngưỡng | có thể hết VRAM → cần đường lui CPU |
-| Làm nét | Real-ESRGAN (chia ô) | chạy tốt | ComfyUI tự giảm cỡ ô khi hết VRAM |
-| Vẽ lại / Hài hoà | SD 1.5 inpaint 2,1 GB | chạy được | đang đặt `target: 768`, 28 bước cho MỌI GPU |
-| Bấm chọn | SAM 3.1 fp16 1,7 GB, 1008² | sát ngưỡng | chưa rõ |
-| Sửa theo câu lệnh | Qwen-Image-Edit 31 GB | **không** | bị khoá bởi `EDIT_MIN_VRAM_MB = 10_000` — đúng |
+Ảnh 4000×3000 (vùng tô ~900 px): xoá 36 s, vẽ lại 55 s, hài hoà 38 s, tách nền
+6 s, chọn theo tên 21 s. Trước khi sửa `_dilate` (mục 3) là 215 s và 268 s.
 
-SDXL, Flux, Qwen đều không vừa 3 GB một cách dùng được. SD 1.5 là tầng đúng.
+Không công cụ nào hết VRAM trong chuỗi đổi công cụ liên tục
+(chọn → xoá → vẽ → tách nền → chọn → xoá → làm nét → vẽ).
 
-## 3. Chỗ trong code đang giả định "có GPU = GPU lớn"
+## 3. Những gì đã chốt trong code
 
-- `lib/imageWorkflows.ts` chỉ phân biệt `cpu` / `cuda`. `BuildInput.vramMb` đã
-  được truyền vào nhưng chưa dùng. Nên thêm tầng "GPU nhỏ" (< ~6 GB):
-  - `sd15()`: `target` 512 (hoặc đo 640) thay vì 768; giữ bản không-LCM, đo số
-    bước/thời gian.
-  - `remove()`: `target` 1024 thay vì 1536.
-- `DevBoxLama.run` (custom node) tự `model.to(device)` — ComfyUI không biết, nên
-  nếu SD 1.5 đang nằm trong VRAM thì LaMa hết bộ nhớ. Gọi
-  `comfy.model_management.free_memory(<bytes cần>, device)` trước khi chuyển
-  model lên GPU, và bắt `mm.OOM_EXCEPTION` để chạy lại trên CPU.
-- `lib/imageServer.ts` chỉ gọi `/free` trước khi đổi họ model khi
-  `device === 'cpu'`. Với GPU nhỏ cũng nên làm (rẻ, chắc ăn).
-- `runGraphSafe` đã có MỘT lần thử lại sau `/free` khi gặp lỗi hết bộ nhớ
-  (regex `OOM_RE`, đã gồm "CUDA out" và "Allocation on device").
-- Cờ khởi động engine (`start()` trong `lib/imageEngine.ts`): hiện không có cờ
-  VRAM nào. ComfyUI tự dành VRAM cho Windows; nếu card 3 GB còn kéo màn hình thì
-  thử `--reserve-vram 0.6`. `--lowvram` theo `cli_args.py` không có tác dụng khi
-  dynamic VRAM bật.
+- **Tầng "GPU nhỏ"** = CUDA dưới 6 GB VRAM (`gpuTier` / `SMALL_GPU_VRAM_MB` trong
+  `lib/image.ts`). `npm run check:image` có assert giữ các số này.
+  - `sd15()`: vùng vẽ **512** (GPU lớn 768), **20 bước** (GPU lớn 28). Ở 768
+    model không nằm trọn trong VRAM, mỗi bước ~4 s.
+  - **Không dùng bản LCM cho GPU nhỏ.** Đã thử: 14 s thay vì 33 s, nhưng vẽ sai
+    ý rõ rệt (xin "chậu cây" ra cái chậu rỗng, còn sót viền vật cũ). Bản thường
+    20 bước ra đúng. LCM chỉ còn dùng cho CPU.
+  - `remove()`: vùng cắt **1024** (GPU lớn 1536). LaMa ở 1024² đỉnh 881 MB.
+  - `select()`: **1 vòng tinh chỉnh** (GPU lớn 2) — 10,7 s so với 15,5 s.
+- **`DevBoxLama`**: gọi `mm.free_memory(...)` trước khi đưa model lên GPU
+  (`LAMA_BYTES_PER_PIXEL = 800`, đo ~650), hết VRAM thì chạy lại bằng CPU, ghi
+  đỉnh VRAM vào log engine.
+- **`_dilate` tách trục** (ngang rồi dọc, kết quả giống hệt kernel vuông): bước
+  dán của ảnh lớn từng mất hơn 3 phút vì kernel 141×141. Lỗi này có cả trên CPU.
+- **Nhả model khi đổi công cụ** (`FREE_ON_SWITCH` trong `lib/imageServer.ts`):
+  bật cho CPU và GPU nhỏ. Đo cả hai kiểu — không nhả cũng không hết VRAM, nhưng
+  lượt vẽ sau đó chậm hơn (47,7 s so với 35,3 s).
+- **Cờ `--reserve-vram`: không cần.** ComfyUI trên Windows đã tự dành 600 MB
+  (`EXTRA_RESERVED_VRAM` trong `comfy/model_management.py`).
+- **Lấy ảnh kết quả**: tin "xong" trên WebSocket có khi tới trước lúc engine ghi
+  `/history` → `runGraph` hỏi lại tối đa 6 s thay vì báo "không trả ảnh".
 
-## 4. "Sửa theo câu lệnh" cho máy 3 GB — chưa có phương án tốt
+## 4. "Sửa theo câu lệnh" trên máy 3 GB = "Làm giúp"
 
-- InstructPix2Pix (SD 1.5, ComfyUI có sẵn node `InstructPixToPixConditioning`)
-  là lựa chọn duy nhất vừa 3 GB, nhưng file chính thức
-  `timbrooks/instruct-pix2pix` nặng **7,7 GB** (không có bản pruned chính thức)
-  và chất lượng cũ. Chỉ nên làm nếu người dùng thật sự cần.
-- Phương án khác đã nêu với người dùng, chưa làm: mượn GPU máy khác qua LAN
-  (không áp dụng — máy kia chính là máy 3 GB), hoặc API node trả phí của ComfyUI
-  (ảnh rời khỏi máy; đang tắt bằng `--disable-partner-nodes`).
-- Thực tế nhất cho 3 GB: tô vùng + "Vẽ lại vùng chọn" (SD 1.5) thay cho sửa theo
-  câu lệnh; ô Trợ lý trong tab đã biết đề xuất đúng công cụ dùng được.
+Qwen-Image-Edit (31 GB) vẫn khoá bằng `EDIT_MIN_VRAM_MB` — đúng, đừng hạ.
+Thay vào đó ô **Trợ lý › Làm giúp** (Ctrl+Enter):
+
+1. Trợ lý (Claude, `lib/imageAssist.ts` → `autoPlanQuestion`) nhìn ảnh + đọc yêu
+   cầu tiếng Việt, trả về tối đa 4 bước (`AutoStep` trong `lib/image.ts`):
+   công cụ, tên vật thể tiếng Anh, một điểm trên vật thể, khung phụ cho bóng đổ,
+   mô tả tiếng Anh cho model vẽ.
+2. Server (`runAutoStart` / `executeAuto` trong `lib/imageServer.ts`) lọc lại kế
+   hoạch, tự tìm vùng — SAM theo tên → theo điểm → khung chữ nhật — nới mask theo
+   cỡ vật thể, rồi chạy các công cụ nối nhau trong MỘT job. Mỗi bước là một
+   phiên bản trong lịch sử.
+3. Xong thì trợ lý tự so ảnh trước / sau và nhận xét.
+
+Đo trên máy này (`npm run check:image-auto`, ảnh thử 960×640, kể cả ~15 s khởi
+động engine):
+
+| Yêu cầu | Kế hoạch trợ lý lập | Tổng |
+|---|---|---|
+| "bỏ quả bóng đỏ đi" | remove + khoanh bóng đổ | 32 s |
+| "đổi hộp xanh thành một chậu cây xanh" | inpaint | 89 s (28 bước) |
+| "bỏ quả bóng đỏ, đổi tam giác vàng thành một quả cam, rồi làm ảnh ấm hơn" | remove → inpaint → adjust | 73 s |
+
+Trợ lý trả kế hoạch trong 5–7 s, toạ độ điểm chỉ đúng vật thể ở cả ba lần.
 
 ## 5. Cách đo
 
 ```
-npm run image:setup                      # cài engine (sửa mục 1 trước)
+npm run image:setup                      # cài engine (tự chọn cu126 / cu130)
 npm run check:image                      # đối chiếu mọi graph với /object_info
-npm run check:image -- --run             # chạy thật mọi công cụ có model
-npm run check:image -- --run --only=inpaint,select --keep=<thư mục>   # giữ ảnh kết quả
+npm run check:image -- --run             # chạy thật, in thời gian + đỉnh VRAM từng công cụ
+npm run check:image -- --run --only=inpaint,select --keep=<thư mục>
+npm run check:image-auto                 # "Làm giúp" trọn luồng: trợ lý → engine
+npm run check:image-auto -- --image=<file> --wish="…" --keep=<thư mục>
+npm run check:image-auto -- --plan='{"steps":[…]}'   # bỏ qua trợ lý, chỉ thử engine
 ```
 
-`--run` in thời gian từng công cụ và kiểm "pixel ngoài vùng tô không đổi".
-Xem VRAM lúc chạy: `nvidia-smi -l 1`. Log engine: hộp thoại Engine › Nhật ký.
+Log engine: hộp thoại Engine › Nhật ký (có dòng `[devbox] LaMa WxH — đỉnh VRAM`).
 
-Số đo trên máy CPU để so (ảnh thử 900×600): xoá vật thể ~6 s, tách nền ~50 s,
-làm nét ×2 Nhanh ~11 s / Đẹp nhất ~165 s, vẽ lại ~110 s, hài hoà ~170 s,
-bấm chọn ~45 s.
+## 6. Chưa làm / chưa đo
 
-## 6. Bẫy đã gặp (đỡ mất thời gian)
+- **Giao diện "Làm giúp" chưa được bấm thử trong app thật** — mới kiểm bằng
+  `check:image-auto` (đúng đường server + đúng câu hỏi trợ lý) và type-check.
+- "Làm giúp" mới thử trên ảnh dựng bằng SVG, chưa thử ảnh chụp thật (người, cảnh
+  rối). SAM theo tên với cụm từ dài hoặc vật nhỏ có thể trượt — khi đó server lùi
+  về điểm trợ lý chỉ, rồi khung chữ nhật.
+- Làm nét ảnh trên ~12 MP: model chỉ có ×4 nên ×2 vẫn dựng ×4 rồi thu lại — rất
+  lâu trên card này, chưa đo xong.
+- Tầng "GPU nhỏ" đặt ngưỡng 6 GB nhưng chỉ đo ở 3 GB. Card 4 GB có thể chạy được
+  768; chưa có máy để thử.
+- InstructPix2Pix (7,7 GB) không làm — "Làm giúp" đã phủ nhu cầu đó.
+
+## 7. Bẫy đã gặp
 
 - sharp: buffer raw 1 kênh đi qua pipeline ra 3 kênh trừ khi
   `.toColourspace('b-w')` trước `.raw()`; `removeAlpha().joinChannel()` trong
   cùng pipeline làm mất alpha.
-- Engine dùng hết CPU/GPU làm server trả lời chậm → poll tiến độ phải chịu hụt
-  (đã làm ở `ImageWorkspace.tsx`).
+- Engine dùng hết CPU/GPU làm server trả lời chậm → poll tiến độ phải chịu hụt.
 - `SAM3_Detect`: mỗi `refine_iterations` chạy lại cả model.
-- Kiểm bản production: `NEXT_DIST_DIR=.next-verify npx next build`, chạy bằng
-  Electron-làm-Node cổng 3211, đừng đè `.next` của app đang mở.
+- Dừng script đo giữa chừng để lại engine mồ côi (pid trong
+  `data/comfyui/.devbox-run.json`) — lượt sau sẽ dùng lại đúng engine đang bận đó.
+- Kiểm bản production: `NEXT_DIST_DIR=.next-verify npx next build`, đừng đè
+  `.next` của app đang mở.

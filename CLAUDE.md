@@ -3,32 +3,26 @@
 App desktop Electron + Next.js (server chạy bằng Electron-làm-Node). Tổng quan
 các tab ở `README.md`, lịch sử thay đổi chi tiết ở `CHANGELOG.md`.
 
-## Việc tồn đọng: tab Ảnh trên máy có GPU NVIDIA
+## Tab Ảnh (engine ComfyUI trong `data/comfyui`)
 
-Tab Ảnh (engine ComfyUI trong `data/comfyui`, chỉ bật khi dùng công cụ AI) được
-viết và kiểm trên máy **không có GPU**. Nhánh GPU **chưa từng chạy thật**. Trước
-khi sửa gì ở tab này, đọc **`comfy/GPU-3GB-HANDOFF.md`** — tóm tắt:
+Trước khi sửa gì ở tab này, đọc **`comfy/GPU-3GB-HANDOFF.md`**: số đo thật trên
+GTX 1050 3 GB (2026-12-01) và lý do của từng con số trong code. Điểm chính:
 
-1. **Bản torch CUDA sai cho card cũ.** `scripts/image-engine-setup.cjs` luôn cài
-   từ index `cu130`, mà bản đó chỉ hỗ trợ RTX 20 trở lên. GTX 10 và cũ hơn (card
-   3 GB gần như chắc thuộc nhóm này) phải dùng `cu126`. Sửa: chọn index theo đời
-   card, chạy thử một phép tính CUDA thật sau khi cài, hỏng thì lùi về CPU.
-2. **Code đang coi "có GPU" là "GPU lớn".** `lib/imageWorkflows.ts` chỉ phân biệt
-   `cpu` / `cuda` (`vramMb` đã truyền vào nhưng chưa dùng): SD 1.5 chạy ở 768,
-   xoá vật thể ở 1536 cho mọi GPU. Cần tầng "GPU nhỏ" (< ~6 GB VRAM).
-3. **Node xoá vật thể (`DevBoxLama`) tự đưa model lên GPU** mà không báo bộ quản
-   lý VRAM của ComfyUI → dễ hết VRAM khi model khác đang nạp. Cần
-   `free_memory` trước và đường lui CPU.
-4. **Nhả model khi đổi công cụ** (`lib/imageServer.ts`, gọi `/free`) mới chỉ bật
-   cho `device === 'cpu'`.
-5. **Tách nền (BiRefNet) và bấm-chọn (SAM 3)** dự đoán sát ngưỡng 3 GB — chưa đo.
-6. **"Sửa theo câu lệnh" không chạy được ở 3 GB** (Qwen-Image-Edit 31 GB, khoá ở
-   `EDIT_MIN_VRAM_MB`). Chưa có phương án thay thế tốt; đừng mở khoá bằng cách hạ
-   ngưỡng.
+- Máy chia ba tầng theo `gpuTier()` (`lib/image.ts`): `cpu` / `small` (CUDA dưới
+  6 GB) / `big`. Tầng `small` vẽ SD 1.5 ở 512 / 20 bước, xoá vật thể ở 1024, và
+  **không** dùng bản LCM (đã thử — nhanh hơn nhưng vẽ sai ý). Đổi các số này thì
+  đo lại và sửa assert trong `scripts/check-image.ts`.
+- "Sửa theo câu lệnh" (Qwen-Image-Edit 31 GB) khoá ở `EDIT_MIN_VRAM_MB` — đừng
+  hạ ngưỡng. Máy GPU nhỏ dùng **Trợ lý › Làm giúp**: trợ lý lập kế hoạch
+  (`autoPlanQuestion` trong `lib/imageAssist.ts`), server tự tìm vùng và chạy
+  chuỗi công cụ (`executeAuto` trong `lib/imageServer.ts`). Kế hoạch do model
+  viết ra là dữ liệu không tin được — mọi trường phải qua `parseSteps`.
+- Còn tồn đọng: giao diện "Làm giúp" chưa bấm thử trong app thật, chưa thử ảnh
+  chụp thật, làm nét ảnh trên ~12 MP chưa đo (mục 6 của file bàn giao).
 
-Đo bằng `npm run check:image -- --run` (in thời gian từng công cụ, kiểm pixel
-ngoài vùng tô không đổi) và `nvidia-smi -l 1`. Chốt số nào thì cập nhật lại file
-bàn giao và mục này; xong hết thì xoá mục này.
+Đo bằng `npm run check:image -- --run` (thời gian + đỉnh VRAM từng công cụ, kiểm
+pixel ngoài vùng tô không đổi) và `npm run check:image-auto` ("Làm giúp" trọn
+luồng). Cả hai bật engine thật — báo người dùng trước khi chạy.
 
 ## Quy ước khi làm việc trong repo
 

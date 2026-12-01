@@ -6,9 +6,12 @@
 // Làm gì, theo thứ tự — bước nào xong rồi thì bỏ qua, nên chạy lại là an toàn:
 //   1. clone ComfyUI đúng tag đã ghim vào data/comfyui (đã gitignore)
 //   2. tạo venv Python 3.12 bằng uv (uv tự tải Python — máy không cần cài sẵn)
-//   3. cài torch THEO PHẦN CỨNG: có GPU NVIDIA → bản CUDA, không → bản CPU
+//   3. cài torch THEO PHẦN CỨNG: có GPU NVIDIA → bản CUDA hợp đời card (cu126
+//      cho GTX 10 trở về trước, cu130 cho RTX 20+), chạy thử một phép tính CUDA
+//      thật, hỏng thì thử bản còn lại rồi mới lùi về CPU; không có card → CPU
 //   4. cài requirements của ComfyUI
-//   5. ghi data/comfyui/.devbox-engine.json (tag, torch, thời điểm)
+//   5. ghi data/comfyui/.devbox-engine.json (tag, torch, torchIndex, lý do nếu
+//      phải lùi về CPU, thời điểm)
 //
 // Model KHÔNG tải ở đây — tab Ảnh tải từng gói khi người dùng bấm (có tiến độ,
 // tạm dừng được). Xem lib/imageModels.ts.
@@ -26,9 +29,14 @@ const https = require('node:https');
 const COMFY_TAG = 'v0.46.4';
 const COMFY_REPO = 'https://github.com/comfy-org/comfyui';
 const PYTHON = '3.12';
-// Index torch CUDA theo README của ComfyUI ở tag trên.
-const TORCH_CUDA_INDEX = 'https://download.pytorch.org/whl/cu130';
-const TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu';
+// Index torch theo README của ComfyUI ở tag trên: cu130 CHỈ cho RTX 20 trở lên,
+// GTX 10 và cũ hơn phải dùng cu126 (và ngược lại, đừng dùng cu126 cho card 20+).
+// Cài nhầm thì torch vẫn import được nhưng GPU không dùng được — xem cudaSmoke().
+const TORCH_INDEX = {
+  cu130: 'https://download.pytorch.org/whl/cu130',
+  cu126: 'https://download.pytorch.org/whl/cu126',
+  cpu: 'https://download.pytorch.org/whl/cpu',
+};
 const UV_VERSION = '0.13.10';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -57,16 +65,66 @@ const has = (cmd, args = ['--version']) => {
   try { return spawnSync(cmd, args, { windowsHide: true, timeout: 15000 }).status === 0; } catch { return false; }
 };
 
-/** GPU NVIDIA: { name, vramMb } của card nhiều VRAM nhất, hoặc null. */
+/** GPU NVIDIA: { name, vramMb, driver } của card nhiều VRAM nhất, hoặc null. */
 function detectNvidia() {
   try {
-    const r = spawnSync('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
+    const r = spawnSync('nvidia-smi', ['--query-gpu=name,memory.total,driver_version', '--format=csv,noheader,nounits'],
       { windowsHide: true, timeout: 15000, encoding: 'utf8' });
     if (r.status !== 0) return null;
     const cards = r.stdout.split(/\r?\n/).map((l) => l.split(',').map((s) => s.trim())).filter((p) => p.length >= 2 && Number(p[1]) > 0)
-      .map(([name, mb]) => ({ name, vramMb: Number(mb) }));
+      .map(([name, mb, driver]) => ({ name, vramMb: Number(mb), driver: driver || '' }));
     return cards.sort((a, b) => b.vramMb - a.vramMb)[0] ?? null;
   } catch { return null; }
+}
+
+// Card đời Pascal trở về trước (và Maxwell/Kepler) → cu126. GTX 16xx là Turing,
+// cùng đời RTX 20 nên đi cu130. Đoán theo tên chỉ để chọn index THỬ TRƯỚC —
+// cudaSmoke() mới là thứ quyết định, đoán sai thì index còn lại được thử tiếp.
+const OLD_CARD = /\bgtx\s*(?:10|9|7|6)\d{2}\b|\bgt\s*\d{3,4}\b|\bmx\s*[1-3]\d0\b|\bquadro\s*[pmk]\d|\btitan\s*(?:x|z|black)|\btesla\s*[kmp]\d/i;
+const pickCudaIndex = (name) => (OLD_CARD.test(name) ? 'cu126' : 'cu130');
+
+// `torch.cuda.is_available()` chưa đủ: sai bản CUDA / driver cũ có khi vẫn trả
+// True rồi mới hỏng ở phép tính đầu tiên. Chạy một conv thật trên card.
+const CUDA_SMOKE = `
+import json, torch
+r = {"torch": torch.__version__, "ok": False}
+try:
+    if not torch.cuda.is_available():
+        raise RuntimeError("torch.cuda.is_available() = False")
+    d = torch.device("cuda:0")
+    x = torch.zeros(1, device=d) + 1
+    conv = torch.nn.Conv2d(3, 8, 3, padding=1).to(d)
+    y = conv(torch.rand(1, 3, 64, 64, device=d))
+    torch.cuda.synchronize()
+    r["ok"] = bool(torch.isfinite(y).all().item()) and float(x.item()) == 1.0
+    if not r["ok"]:
+        r["error"] = "phép tính trên GPU ra kết quả sai"
+except Exception as e:
+    r["error"] = (type(e).__name__ + ": " + str(e))[:300]
+print("DEVBOX_CUDA " + json.dumps(r))
+`;
+
+/** Thử CUDA bằng torch ĐANG cài trong venv → { ok, torch, index, error }. */
+function cudaSmoke() {
+  let r;
+  try {
+    r = spawnSync(PY, ['-c', CUDA_SMOKE], { cwd: ENGINE, windowsHide: true, timeout: 180000, encoding: 'utf8' });
+  } catch (e) {
+    return { ok: false, torch: '', index: '', error: e.message };
+  }
+  const line = String(r.stdout || '').split(/\r?\n/).find((l) => l.startsWith('DEVBOX_CUDA '));
+  if (!line) {
+    const tail = String(r.stderr || r.error?.message || '').trim().split(/\r?\n/).pop() || `python thoát với mã ${r.status}`;
+    return { ok: false, torch: '', index: '', error: tail.slice(0, 300) };
+  }
+  const out = JSON.parse(line.slice('DEVBOX_CUDA '.length));
+  // Lý do thật thường nằm ở cảnh báo của torch ("likely using older driver"…).
+  if (!out.ok) {
+    const warn = String(r.stderr || '').split(/\r?\n/).find((l) => /UserWarning|Error/.test(l));
+    if (warn) out.error = `${out.error || ''} — ${warn.replace(/^.*?UserWarning:\s*/, '').trim()}`.slice(0, 400);
+  }
+  out.index = (/\+(cu\d+|cpu)\b/.exec(out.torch || '') || [])[1] || '';
+  return out;
 }
 
 function download(url, dest, redirects = 5) {
@@ -133,23 +191,73 @@ async function main() {
 
   // 3 ── torch theo phần cứng
   const gpu = detectNvidia();
-  const want = gpu ? 'cuda' : 'cpu';
   let prev = null;
   try { prev = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { /* chưa cài lần nào */ }
-  log(gpu ? `✓ GPU: ${gpu.name} — ${Math.round(gpu.vramMb / 1024)} GB VRAM → torch CUDA`
-          : '✓ Không thấy GPU NVIDIA → torch CPU (công cụ nặng sẽ bị khoá, công cụ nhẹ vẫn chạy)');
   const pip = (args) => run(uv, ['pip', 'install', '--link-mode=copy', '--python', PY, ...args]);
-  if (force || prev?.torch !== want) {
-    step(`Cài torch (${want}) — bản CUDA nặng ~2.5 GB, có thể mất vài phút`);
-    // Đổi cpu ↔ cuda (cắm thêm card, chuyển ổ sang máy khác) phải cài đè.
-    await pip(['--reinstall-package', 'torch', '--reinstall-package', 'torchvision', 'torch', 'torchvision',
-      '--index-url', gpu ? TORCH_CUDA_INDEX : TORCH_CPU_INDEX]);
+  // Đổi cpu ↔ cuda ↔ bản CUDA khác (cắm thêm card, chuyển ổ sang máy khác) phải cài đè.
+  const installTorch = (index) => pip(['--reinstall-package', 'torch', '--reinstall-package', 'torchvision',
+    'torch', 'torchvision', '--index-url', TORCH_INDEX[index]]);
+
+  let torch = 'cpu';        // thiết bị engine sẽ dùng — lib/imageEngine.ts hardware() đọc cái này
+  let torchIndex = 'cpu';
+  let torchNote = null;     // vì sao máy có card mà vẫn chạy CPU
+  let torchChanged = false;
+
+  if (!gpu) {
+    log('✓ Không thấy GPU NVIDIA → torch CPU (công cụ nặng sẽ bị khoá, công cụ nhẹ vẫn chạy)');
+    if (force || prev?.torch !== 'cpu') {
+      step('Cài torch (cpu)');
+      await installTorch('cpu');
+      torchChanged = true;
+    } else {
+      log('✓ torch (cpu) đã cài');
+    }
   } else {
-    log(`✓ torch (${want}) đã cài`);
+    const first = pickCudaIndex(gpu.name);
+    log(`✓ GPU: ${gpu.name} — ${Math.round(gpu.vramMb / 1024)} GB VRAM · driver ${gpu.driver || '?'} → torch CUDA (thử ${first} trước)`);
+    const failed = new Map(); // index → lý do
+    let ok = false;
+    // Bản đang cài chạy được CUDA thật thì giữ — kể cả state cũ chưa ghi torchIndex.
+    if (!force && prev?.torch === 'cuda') {
+      const t = cudaSmoke();
+      if (t.ok) {
+        ok = true;
+        torchIndex = t.index || prev.torchIndex || first;
+        log(`✓ torch ${t.torch} đã cài, chạy được trên GPU`);
+      } else {
+        if (t.index) failed.set(t.index, t.error);
+        log(`✗ torch ${t.torch || 'đang cài'} KHÔNG dùng được GPU: ${t.error}`);
+      }
+    }
+    for (const index of [first, first === 'cu126' ? 'cu130' : 'cu126']) {
+      if (ok || failed.has(index)) continue;
+      step(`Cài torch (${index}) — bản CUDA nặng ~2.5 GB, có thể mất vài phút`);
+      await installTorch(index);
+      torchChanged = true;
+      const t = cudaSmoke();
+      if (t.ok) {
+        ok = true;
+        torchIndex = index;
+        log(`✓ torch ${t.torch} chạy được trên GPU`);
+      } else {
+        failed.set(index, t.error);
+        log(`✗ torch ${index} KHÔNG dùng được GPU: ${t.error}`);
+      }
+    }
+    if (ok) {
+      torch = 'cuda';
+    } else {
+      torchNote = `${gpu.name} (driver ${gpu.driver || '?'}) không chạy được torch CUDA — `
+        + [...failed].map(([i, why]) => `${i}: ${why}`).join(' · ');
+      step('Không bản torch CUDA nào chạy được trên card này → cài torch CPU');
+      log('  Thường do driver NVIDIA quá cũ — cập nhật driver rồi bấm "Cài lại".');
+      await installTorch('cpu');
+      torchChanged = true;
+    }
   }
 
   // 4 ── requirements của ComfyUI
-  if (force || prev?.tag !== COMFY_TAG || prev?.torch !== want) {
+  if (force || prev?.tag !== COMFY_TAG || torchChanged) {
     step('Cài thư viện của ComfyUI');
     // torch đã cài đúng bản ở trên; requirements chỉ ghi "torch" trần nên uv giữ nguyên.
     await pip(['-r', path.join(ENGINE, 'requirements.txt')]);
@@ -160,8 +268,10 @@ async function main() {
   // 5 ── kiểm + ghi trạng thái
   step('Kiểm tra');
   await run(PY, ['-c', 'import torch, spandrel; print("torch", torch.__version__, "| cuda:", torch.cuda.is_available())']);
-  fs.writeFileSync(STATE, JSON.stringify({ tag: COMFY_TAG, torch: want, gpu, installedAt: new Date().toISOString() }, null, 2));
-  log('\n✅ Xong. Mở tab Ảnh để tải model và bắt đầu dùng.');
+  fs.writeFileSync(STATE, JSON.stringify({ tag: COMFY_TAG, torch, torchIndex, torchNote, gpu, installedAt: new Date().toISOString() }, null, 2));
+  log(torchNote
+    ? '\n⚠️ Xong, nhưng engine chạy bằng CPU dù máy có GPU (lý do ở trên). Công cụ nhẹ vẫn dùng được.'
+    : '\n✅ Xong. Mở tab Ảnh để tải model và bắt đầu dùng.');
 }
 
 main().catch((e) => { log(`\n❌ ${e.message}`); process.exit(1); });

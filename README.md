@@ -75,8 +75,9 @@ double-click icon ngoài Desktop hoặc nhấn nút Windows gõ "VHS DevBox".
 - **Ảnh** — chỉnh sửa ảnh: cắt / xoay / đổi cỡ / chỉnh màu (không cần engine) và công cụ AI qua ComfyUI chạy
   ngầm (xoá vật thể, tách nền, làm nét, vẽ lại vùng chọn, hài hoà, bấm-chọn vật thể, sửa theo câu lệnh).
   Engine nằm trong `data/comfyui`, chỉ bật khi bấm chạy; cài bằng nút trong tab hoặc `npm run image:setup`.
-  Mỗi máy tự dò GPU. **Nhánh GPU chưa chạy thật** — việc tồn đọng ghi ở `CLAUDE.md` và
-  `comfy/GPU-3GB-HANDOFF.md`.
+  Mỗi máy tự dò GPU và tự chọn bản torch hợp đời card. Ô **Trợ lý › Làm giúp**: gõ yêu cầu tiếng Việt,
+  trợ lý nhìn ảnh, lập các bước rồi engine tự chạy (tự tìm vùng, không cần tô) — đây là cách "sửa theo câu
+  lệnh" trên máy GPU nhỏ. Số đo trên GTX 1050 3 GB và phần chưa kiểm ở `comfy/GPU-3GB-HANDOFF.md`.
 
 Chi tiết từng tool (giới hạn, lệnh dùng, model an toàn) xem `CHANGELOG.md` — mỗi tính năng có một
 entry mô tả đầy đủ.

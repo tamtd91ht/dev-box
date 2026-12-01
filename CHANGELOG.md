@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tab Ảnh — "Làm giúp": gõ một câu, trợ lý và engine tự sửa ảnh.** Ô Trợ lý có nút **Làm giúp** (Ctrl+Enter):
+  trợ lý nhìn ảnh + đọc yêu cầu tiếng Việt, lập tối đa 4 bước (xoá vật thể, vẽ lại, hài hoà, tách nền, làm nét,
+  chỉnh màu), rồi engine **tự chạy** — tự tìm vùng cần sửa bằng tên vật thể (SAM), lùi về điểm / khung trợ lý chỉ
+  nếu không tìm thấy, tự khoanh cả bóng đổ khi xoá. Không cần tô vùng, không cần viết mô tả tiếng Anh. Mỗi bước là
+  một phiên bản trong lịch sử; xong thì trợ lý tự so trước / sau và nhận xét. Đây là đường "sửa theo câu lệnh" cho
+  máy GPU nhỏ (Qwen-Image-Edit cần ≥ 10 GB VRAM vẫn khoá, thông báo khoá giờ chỉ sang nút này). "Gợi ý cách làm"
+  (điền sẵn, bạn tự bấm) vẫn còn. Đo trên GTX 1050 3 GB: "bỏ quả bóng đỏ đi" 32 s; "bỏ bóng đỏ, đổi tam giác vàng
+  thành quả cam, làm ảnh ấm hơn" 73 s cho 3 bước. Kiểm bằng `npm run check:image-auto` (trợ lý thật + engine thật).
+  **Chưa kiểm:** chưa bấm thử nút trong app thật (mới kiểm đường server và type-check); mới thử ảnh dựng bằng SVG,
+  chưa thử ảnh chụp thật.
+- **Tab Ảnh chạy được trên GPU NVIDIA nhỏ / đời cũ (đo thật trên GTX 1050 3 GB).** Trình cài engine chọn bản torch
+  theo đời card (`cu126` cho GTX 10 trở về trước, `cu130` cho RTX 20+), **chạy thử một phép tính CUDA thật** sau khi
+  cài, hỏng thì thử bản còn lại rồi mới lùi về CPU kèm lý do — trước đây luôn cài `cu130`, card cũ không dùng được
+  GPU mà không báo gì. Máy đã lỡ cài sai: bấm "Cài lại" là tự sửa. Thêm tầng **GPU nhỏ** (dưới 6 GB VRAM): vẽ lại /
+  hài hoà ở 512 px, 20 bước (**132 s → 34 s**), xoá vật thể ở 1024 px, bấm-chọn một vòng (**10–17 s → 6 s**), nhả
+  model khi đổi công cụ. Node xoá vật thể báo bộ quản lý VRAM dọn chỗ trước và tự lùi về CPU khi hết VRAM.
+  `npm run check:image -- --run` in thêm đỉnh VRAM từng công cụ. Số đo đầy đủ ở `comfy/GPU-3GB-HANDOFF.md`.
+  **Chưa kiểm:** ngưỡng 6 GB mới đo ở 3 GB; làm nét ảnh trên ~12 MP chưa đo.
 - **Tab Ảnh — nhanh hơn, nhẹ hơn, đỡ phải gõ tiếng Anh.**
   · *Làm nét* có hai mức: **Nhanh** (model gọn 5 MB, mặc định trên máy không GPU — ảnh 0,5 MP từ ~165 giây còn ~11
   giây) và **Đẹp nhất** (Real-ESRGAN đầy đủ, mặc định trên GPU). Gói "Cơ bản" cần tải thêm 5 MB.
@@ -262,6 +280,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Tab Ảnh: sửa vùng trên ảnh lớn không còn mất vài phút ở bước dán.** Ảnh 4000×3000, vùng tô ~900 px: xoá vật
+  thể **215 s → 36 s**, vẽ lại **268 s → 55 s**. Hàm nở mask của node dán dùng max-pool kernel vuông (141×141 ở cỡ
+  đó); đổi sang tách trục ngang-dọc, kết quả giống hệt từng pixel. Lỗi có cả trên máy CPU.
+- **Tab Ảnh: hết báo "Engine chạy xong nhưng không trả ảnh" khi ảnh thật ra đã có.** Tin "xong" có lúc tới trước khi
+  engine ghi kết quả; giờ hỏi lại vài lượt (tối đa 6 s) rồi mới coi là lỗi.
 - **Bấm "Cài thư viện & khởi động lại" không còn làm app mất luôn, không mở lại được.** App chạy chế độ
   production nên `npm install` của nút Cập nhật kế thừa `NODE_ENV=production` và xoá sạch devDependencies —
   trong đó có `electron`, chính cái vỏ đang chạy (cùng `typescript`, `tsx`). Giờ lệnh cài gỡ `NODE_ENV` và

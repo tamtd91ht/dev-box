@@ -105,6 +105,14 @@ export interface PackDef {
  *  chạy được cũng chậm tới mức vô dụng. CHƯA đo trên máy thật (xem CHANGELOG). */
 export const EDIT_MIN_VRAM_MB = 10_000;
 
+/** Dưới mức này là "GPU nhỏ": vẫn nhanh hơn CPU nhiều lần nhưng không đủ chỗ
+ *  giữ hai model cùng lúc hay chạy vùng cắt cỡ lớn. Chốt bằng số đo trên GTX
+ *  1050 3 GB (comfy/GPU-3GB-HANDOFF.md). */
+export const SMALL_GPU_VRAM_MB = 6_000;
+export type GpuTier = 'cpu' | 'small' | 'big';
+export const gpuTier = (device: Device, vramMb: number): GpuTier =>
+  device !== 'cuda' ? 'cpu' : vramMb > 0 && vramMb < SMALL_GPU_VRAM_MB ? 'small' : 'big';
+
 export const PACKS: PackDef[] = [
   { id: 'basic', label: 'Cơ bản', desc: 'Xoá vật thể, tách nền, làm nét. Chạy tốt cả trên CPU.', models: ['lama', 'birefnet', 'esrgan', 'esrganFast'] },
   { id: 'inpaint', label: 'Vẽ lại vùng chọn', desc: 'Tô một vùng rồi mô tả thứ muốn có ở đó; hài hoà vùng ghép.', models: ['sd15Inpaint'], cpuModels: ['sd15InpaintLcm'] },
@@ -172,6 +180,43 @@ export interface RunOptions {
   points?: { x: number; y: number; neg?: boolean }[];
   text?: string;
 }
+
+// ── "Làm giúp": trợ lý lập kế hoạch, engine chạy ─────────────────────────────
+//
+// Sửa-theo-câu-lệnh cho máy KHÔNG chạy nổi Qwen-Image-Edit (cần ≥ 10 GB VRAM):
+// trợ lý (Claude) nhìn ảnh + đọc yêu cầu rồi viết ra chuỗi bước dưới đây; server
+// tự tìm vùng (SAM theo tên / theo điểm, hoặc khung chữ nhật) và chạy các công
+// cụ nhỏ nối nhau. Trợ lý làm phần "hiểu", engine làm phần "vẽ".
+
+export type AutoTool = 'remove' | 'inpaint' | 'harmonize' | 'cutout' | 'upscale' | 'adjust';
+
+export interface AutoStep {
+  tool: AutoTool;
+  /** remove/inpaint/harmonize — vật thể CÓ SẴN trong ảnh cần chọn: cụm danh từ tiếng Anh ngắn cho SAM. */
+  target?: string;
+  /** Một điểm nằm TRÊN vật thể đó, toạ độ 0..1 (x từ trái, y từ trên) — khi tên không đủ phân biệt. */
+  point?: [number, number];
+  /** Chỉ chọn đúng vật ở `point` (ảnh có nhiều vật cùng loại) thay vì mọi vật mang tên `target`. */
+  single?: boolean;
+  /** Vùng chữ nhật 0..1 [x0, y0, x1, y1] — khi cần vẽ thêm vào chỗ chưa có vật thể nào. */
+  box?: [number, number, number, number];
+  /** remove: vùng phụ dính liền vật thể phải xoá kèm (bóng đổ, phản chiếu) — tối đa 3 khung 0..1, GỘP với vùng tìm được. */
+  extra?: [number, number, number, number][];
+  /** inpaint/harmonize: mô tả tiếng Anh thứ cần có trong vùng. */
+  prompt?: string;
+  /** harmonize: 0.15..0.75 */
+  strength?: number;
+  /** adjust: mỗi giá trị −100..100 */
+  adjust?: { brightness?: number; contrast?: number; saturation?: number; warmth?: number; sharpen?: number };
+  /** cutout */
+  background?: string;
+  /** upscale */
+  scale?: 2 | 4;
+  /** Một câu tiếng Việt: bước này làm gì. */
+  label?: string;
+}
+
+export const AUTO_MAX_STEPS = 4;
 
 export type BasicOp =
   | { type: 'crop'; x: number; y: number; w: number; h: number }
@@ -247,6 +292,10 @@ export interface JobView {
   version: VersionView | null;
   /** …hoặc (công cụ select) một mask để nạp vào lớp tô. */
   mask: boolean;
+  /** Mọi phiên bản job tạo ra, theo thứ tự — "Làm giúp" tạo mỗi bước một phiên bản. */
+  versions: VersionView[];
+  /** Ghi chú khi xong ("Làm giúp": đã chọn vùng nào, bằng cách nào). */
+  note: string | null;
 }
 
 export const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.gif', '.avif'] as const;

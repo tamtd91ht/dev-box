@@ -80,7 +80,13 @@ function pushLog(text: string): void {
 
 // ── Cài đặt + phần cứng ──────────────────────────────────────────────────────
 
-interface EngineState { tag: string; torch: Device; gpu: GpuInfo | null; installedAt: string }
+interface EngineState {
+  tag: string; torch: Device; gpu: GpuInfo | null; installedAt: string;
+  /** Bản torch đã cài ('cu126' | 'cu130' | 'cpu') — state cũ không có. */
+  torchIndex?: string;
+  /** Vì sao máy có card mà trình cài phải lùi về CPU (không bản CUDA nào chạy được). */
+  torchNote?: string | null;
+}
 
 function readState(): EngineState | null {
   try { return JSON.parse(readFileSync(STATE_FILE, 'utf8')) as EngineState; } catch { return null; }
@@ -154,8 +160,16 @@ function packLock(p: PackDef): string | null {
   if (!p.minVramMb) return null;
   const { device, gpu } = hardware();
   if (!gpu) return 'Cần GPU NVIDIA — máy này không có, engine chạy bằng CPU.';
-  if (device !== 'cuda') return 'Máy có GPU nhưng engine đang cài bản CPU — bấm "Cài lại engine".';
-  if (gpu.vramMb < p.minVramMb) return `Cần GPU từ ${Math.round(p.minVramMb / 1000)} GB VRAM — ${gpu.name} có ${(gpu.vramMb / 1024).toFixed(0)} GB.`;
+  if (device !== 'cuda') {
+    // Trình cài đã thử CUDA và thua → "Cài lại" ngay không giúp gì, phải cập nhật driver trước.
+    return readState()?.torchNote
+      ? 'GPU của máy không chạy được torch CUDA (thường do driver NVIDIA cũ) — engine đang dùng CPU. Cập nhật driver rồi bấm "Cài lại".'
+      : 'Máy có GPU nhưng engine đang cài bản CPU — bấm "Cài lại engine".';
+  }
+  if (gpu.vramMb < p.minVramMb) {
+    return `Cần GPU từ ${Math.round(p.minVramMb / 1000)} GB VRAM — ${gpu.name} có ${(gpu.vramMb / 1024).toFixed(0)} GB.`
+      + (p.id === 'edit' ? ' Trên máy này hãy gõ yêu cầu vào ô Trợ lý rồi bấm "Làm giúp": trợ lý lập các bước và tự chạy bằng các công cụ nhỏ.' : '');
+  }
   return null;
 }
 

@@ -15,6 +15,7 @@
 #                      chỉ lấy phần THỰC SỰ khác, phần còn lại giữ ảnh gốc
 #   DevBoxLoadInpaintModel / DevBoxLama   xoá vật thể bằng LaMa (không cần prompt)
 
+import logging
 import math
 import os
 
@@ -67,10 +68,17 @@ def _gauss_blur(x: torch.Tensor, radius: float) -> torch.Tensor:
 
 
 def _dilate(x: torch.Tensor, px: int) -> torch.Tensor:
-    """Nở mask [B,1,H,W] thêm px pixel (max-pool)."""
+    """Nở mask [B,1,H,W] thêm px pixel (max-pool).
+
+    TÁCH TRỤC (ngang rồi dọc): max trên hình vuông = max theo hàng của max theo
+    cột, kết quả giống hệt kernel vuông nhưng tốn 2k thay vì k² phép so mỗi
+    pixel. Kernel vuông từng làm ảnh 4000×3000 mất hơn 3 phút chỉ ở bước dán
+    (vùng cắt ~1800px → nở 70px → kernel 141×141)."""
     if px <= 0:
         return x
-    return F.max_pool2d(x, kernel_size=px * 2 + 1, stride=1, padding=px)
+    k = px * 2 + 1
+    x = F.max_pool2d(x, kernel_size=(1, k), stride=1, padding=(0, px))
+    return F.max_pool2d(x, kernel_size=(k, 1), stride=1, padding=(px, 0))
 
 
 def _resize_img(img: torch.Tensor, w: int, h: int, method: str = "lanczos") -> torch.Tensor:
@@ -302,6 +310,12 @@ class DevBoxLoadInpaintModel:
         return (model.eval(),)
 
 
+# VRAM LaMa cần cho mỗi pixel vùng cắt (ngoài trọng số) — để báo bộ quản lý VRAM
+# của ComfyUI dọn chỗ trước. Đo trên GTX 1050: vùng 1024×1024 đỉnh 881 MB (trọng
+# số ~200 MB) → ~650 byte/pixel; lấy dư ra một chút.
+LAMA_BYTES_PER_PIXEL = 800
+
+
 class DevBoxLama:
     """Lấp vùng mask bằng LaMa — dựng lại nền từ xung quanh, không cần prompt."""
 
@@ -331,13 +345,41 @@ class DevBoxLama:
         if ph or pw:
             x = F.pad(x, (0, pw, 0, ph), mode="reflect")
             m = F.pad(m, (0, pw, 0, ph), mode="reflect")
-        model.to(device)
-        try:
-            with torch.no_grad():
-                out = model(x.to(device), m.to(device))
-        finally:
-            model.to("cpu")
-            mm.soft_empty_cache()
+        def infer(dev):
+            model.to(dev)
+            try:
+                with torch.no_grad():
+                    return model(x.to(dev), m.to(dev)).to("cpu")
+            finally:
+                model.to("cpu")
+
+        if device.type == "cpu":
+            out = infer(device)
+        else:
+            # Model này đi lên GPU bằng tay, bộ quản lý VRAM của ComfyUI không
+            # biết tới nó: nếu model công cụ trước (SD 1.5, SAM…) còn nằm trong
+            # VRAM thì card nhỏ hết bộ nhớ. Báo trước cần bao nhiêu để nó dọn.
+            weights = sum(p.numel() * p.element_size() for p in model.model.parameters())
+            mm.free_memory(weights + x.shape[-1] * x.shape[-2] * LAMA_BYTES_PER_PIXEL, device)
+            oom = False
+            try:
+                if device.type == "cuda":
+                    torch.cuda.reset_peak_memory_stats(device)
+                out = infer(device)
+                if device.type == "cuda":
+                    logging.info("[devbox] LaMa %dx%d — đỉnh VRAM %d MB", x.shape[-1], x.shape[-2],
+                                 torch.cuda.max_memory_allocated(device) // (1024 * 1024))
+            except Exception as e:  # noqa: BLE001 — chỉ nuốt lỗi hết bộ nhớ
+                if not mm.is_oom(e):
+                    raise
+                oom = True
+            finally:
+                mm.soft_empty_cache()
+            # Chạy lại NGOÀI khối except: trong đó traceback còn giữ tensor trên GPU.
+            if oom:
+                logging.warning("[devbox] LaMa hết VRAM ở %dx%d — chạy lại bằng CPU", x.shape[-1], x.shape[-2])
+                mm.soft_empty_cache(True)
+                out = infer(torch.device("cpu"))
         out = out[:, :, :H, :W].movedim(1, -1).clamp(0, 1).to(image.device).float()
         return (out,)
 

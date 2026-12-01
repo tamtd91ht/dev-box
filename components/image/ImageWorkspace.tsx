@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IMAGE_EXT_RE, IMAGE_EXTS, TOOLS, type BasicOp, type DocView, type EngineView, type JobView, type RunOptions, type ToolId, type VersionView } from '@/lib/image';
 import { imageApi, jobMaskUrl, jobPreviewUrl, previewUrl, versionUrl } from '@/lib/imageClient';
-import { planEdit, reviewEdit, toEnglish, type Plan } from '@/lib/imageAssist';
+import { planAuto, planEdit, reviewEdit, toEnglish, type AutoPlan, type Plan } from '@/lib/imageAssist';
 import { droppedFiles, isFileDrag } from '@/lib/fileDrop';
 import FolderPicker from '../FolderPicker';
 import EnginePanel from './EnginePanel';
@@ -127,7 +127,7 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
   const [aspect, setAspect] = useState<number | null>(null);
   // trợ lý AI: gợi ý công cụ + mô tả, và nhận xét kết quả
   const [wish, setWish] = useState('');
-  const [assist, setAssist] = useState<{ busy: 'plan' | 'review' | null; plan: Plan | null; review: string | null; err: string | null }>({ busy: null, plan: null, review: null, err: null });
+  const [assist, setAssist] = useState<{ busy: 'plan' | 'auto' | 'review' | null; plan: Plan | null; auto: AutoPlan | null; review: string | null; err: string | null }>({ busy: null, plan: null, auto: null, review: null, err: null });
   const assistAbort = useRef<AbortController | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -139,7 +139,9 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
   const points = useRef<{ x: number; y: number; neg?: boolean }[]>([]);
   /** Lượt AI vừa chạy — để "Thử kết quả khác" chạy lại đúng vùng tô + mô tả. */
   const lastRun = useRef<{ tool: ToolId; v: number; mask?: string; prompt: string; options: RunOptions } | null>(null);
-  const jobKind = useRef<'tool' | 'select'>('tool');
+  const jobKind = useRef<'tool' | 'select' | 'auto'>('tool');
+  /** "Làm giúp" vừa chạy xong từ phiên bản nào — để trợ lý tự so trước / sau. */
+  const autoFrom = useRef<{ v: number; wish: string } | null>(null);
 
   const toolDef = TOOLS.find((t) => t.id === active) ?? null;
   const toolState = (id: ToolId) => engine?.tools.find((t) => t.id === id) ?? { id, ready: false, reason: engine ? 'Chưa sẵn sàng.' : 'Đang đọc trạng thái engine…' };
@@ -327,9 +329,11 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
         else if (j.status === 'done' && jobKind.current === 'select') {
           loadMask(jobMaskUrl(j.id)).then(() => setNote('Đã chọn — tô thêm / xoá bớt nếu cần, rồi chạy công cụ.')).catch((e: Error) => setErr(e.message));
         } else if (j.status === 'done' && j.version) {
-          push(j.version);
+          // "Làm giúp" tạo mỗi bước một phiên bản — đưa hết vào lịch sử để lùi từng bước được.
+          for (const ver of j.versions?.length ? j.versions : [j.version]) push(ver);
           clearMask();
-          setNote(`Xong trong ${j.seconds} giây.`);
+          setNote(`Xong trong ${j.seconds} giây.${j.note ? ` ${j.note}` : ''}`);
+          if (jobKind.current === 'auto' && autoFrom.current) reviewAuto(autoFrom.current, j.version.v);
         }
         return;
       }
@@ -337,6 +341,7 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
     };
     void tick();
     return () => { stop = true; if (t) clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId, push, clearMask, loadMask]);
 
   const upQuality: 'fast' | 'best' = quality ?? (engine?.device === 'cuda' ? 'best' : 'fast');
@@ -549,10 +554,10 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
     if (!doc || !cur || !wish.trim()) return;
     const ac = new AbortController();
     assistAbort.current = ac;
-    setAssist({ busy: 'plan', plan: null, review: null, err: null });
+    setAssist({ busy: 'plan', plan: null, auto: null, review: null, err: null });
     const ready = Object.fromEntries((engine?.tools ?? []).map((t) => [t.id, t.ready]));
     planEdit(doc.id, cur.v, wish.trim(), ready, ac.signal).then((plan) => {
-      setAssist({ busy: null, plan, review: null, err: null });
+      setAssist({ busy: null, plan, auto: null, review: null, err: null });
       if (plan.tool === 'none' || locked) return;
       // Điền sẵn, KHÔNG tự chạy: người dùng xem lại, tô vùng nếu cần, rồi bấm.
       setErr(null); setNote(null); setPickMode(false);
@@ -564,7 +569,38 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
       const n = (x: unknown) => clamp(Math.round(Number(x) || 0), -100, 100);
       setAdj(plan.tool === 'adjust' ? { brightness: n(a.brightness), contrast: n(a.contrast), saturation: n(a.saturation), warmth: n(a.warmth), sharpen: n(a.sharpen) } : ADJ0);
       if (plan.prompt) setPrompt(plan.prompt);
-    }).catch((e: Error) => setAssist({ busy: null, plan: null, review: null, err: e.message }));
+    }).catch((e: Error) => setAssist({ busy: null, plan: null, auto: null, review: null, err: e.message }));
+  };
+  /** "Làm giúp": trợ lý lập chuỗi bước rồi engine TỰ CHẠY — tự tìm vùng, không
+   *  cần tô. Đây là đường sửa-theo-câu-lệnh cho máy không chạy nổi Qwen. */
+  const doAuto = () => {
+    if (!doc || !cur || !wish.trim() || locked) return;
+    const ac = new AbortController();
+    assistAbort.current = ac;
+    const from = { v: cur.v, wish: wish.trim() };
+    setErr(null); setNote(null);
+    setAssist({ busy: 'auto', plan: null, auto: null, review: null, err: null });
+    const ready = Object.fromEntries((engine?.tools ?? []).map((t) => [t.id, t.ready]));
+    planAuto(doc.id, cur.v, cur.w, cur.h, from.wish, ready, ac.signal).then(async (auto) => {
+      setAssist({ busy: null, plan: null, auto, review: null, err: null });
+      if (auto.steps.length === 0) return;
+      setActive(null); setPickMode(false);
+      jobKind.current = 'auto';
+      autoFrom.current = from;
+      lastRun.current = null;
+      const { id } = await imageApi.auto(doc.id, from.v, auto.steps);
+      setJob(null);
+      setJobId(id);
+    }).catch((e: Error) => setAssist((a) => ({ ...a, busy: null, err: e.message })));
+  };
+  const reviewAuto = (from: { v: number; wish: string }, after: number) => {
+    if (!doc) return;
+    const ac = new AbortController();
+    assistAbort.current = ac;
+    setAssist((a) => ({ ...a, busy: 'review', review: null, err: null }));
+    reviewEdit(doc.id, from.v, after, from.wish, ac.signal)
+      .then((review) => setAssist((a) => ({ ...a, busy: null, review })))
+      .catch((e: Error) => setAssist((a) => ({ ...a, busy: null, err: /Đã dừng/.test(e.message) ? null : e.message })));
   };
   const askReview = () => {
     if (!doc || !cur || hist.idx === 0) return;
@@ -738,14 +774,15 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
               <h4>✨ Trợ lý</h4>
               <textarea className="input" rows={2} value={wish} placeholder="Muốn sửa gì? vd: bỏ cột điện bên trái, cho trời trong hơn"
                 onChange={(e) => setWish(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) askPlan(); }} />
+                onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) doAuto(); }} />
               <div className="ie-row">
                 {assist.busy
-                  ? <button className="ghost sm" onClick={() => assistAbort.current?.abort()}>Dừng ({assist.busy === 'plan' ? 'đang xem ảnh' : 'đang so ảnh'}…)</button>
+                  ? <button className="ghost sm" onClick={() => assistAbort.current?.abort()}>Dừng ({assist.busy === 'review' ? 'đang so ảnh' : assist.busy === 'auto' ? 'đang lập kế hoạch' : 'đang xem ảnh'}…)</button>
                   : (
                     <>
                       {hist.idx > 0 && <button className="ghost sm" onClick={askReview} title="Trợ lý so bước này với bước trước và chỉ ra lỗi">Nhận xét kết quả</button>}
-                      <button className="ghost sm" disabled={!wish.trim()} onClick={askPlan} title="Trợ lý xem ảnh, chọn công cụ và điền sẵn mô tả (Ctrl+Enter)">Gợi ý cách làm</button>
+                      <button className="ghost sm" disabled={!wish.trim() || locked} onClick={askPlan} title="Trợ lý xem ảnh, chọn công cụ và điền sẵn mô tả — bạn tự tô vùng rồi bấm chạy">Gợi ý cách làm</button>
+                      <button className="ie-cta" disabled={!wish.trim() || locked} onClick={doAuto} title="Trợ lý xem ảnh, lập các bước rồi TỰ CHẠY: tự tìm vùng cần sửa, không cần tô (Ctrl+Enter)">Làm giúp</button>
                     </>
                   )}
               </div>
@@ -755,6 +792,15 @@ export default function ImageWorkspace({ visible, onReady }: { visible: boolean;
                   <b>{assist.plan.tool === 'none' ? 'Chưa có công cụ phù hợp' : `→ ${TOOLS.find((t) => t.id === assist.plan!.tool)?.label ?? BASIC.find((t) => t.id === assist.plan!.tool)?.label ?? assist.plan.tool}`}</b>
                   {assist.plan.why && <span>{assist.plan.why}</span>}
                   {assist.plan.mask && <span>🖌 {assist.plan.mask}</span>}
+                </div>
+              )}
+              {assist.auto && (
+                <div className="ie-plan">
+                  <b>{assist.auto.steps.length === 0 ? 'Chưa làm tự động được' : `Kế hoạch — ${assist.auto.steps.length} bước`}</b>
+                  {assist.auto.steps.map((st, i) => (
+                    <span key={i}>{i + 1}. {st.label || TOOLS.find((t) => t.id === st.tool)?.label || st.tool}{st.target ? ` (${st.target})` : ''}</span>
+                  ))}
+                  {assist.auto.why && <span>{assist.auto.why}</span>}
                 </div>
               )}
               {assist.review && <div className="ie-plan">{assist.review}</div>}
