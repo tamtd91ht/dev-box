@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Trợ lý AI — gom tin nhiều hội thoại Zalo trong MỘT bước (`collect_chats`), chạy được cả khi đang xem Zalo.**
+  Trước đây tổng hợp Zalo là vòng "mở nhóm → cuộn → đọc", mỗi nhịp một lượt hỏi model, và hễ người dùng đang xem
+  đúng tài khoản Zalo đó thì app chặn hẳn (chỉ đọc được nhóm đang mở sẵn — "đã quét 1/8"). Giờ app tự lái bằng
+  script: mở từng hội thoại, cuộn tới mốc thời gian, ghép chữ các lần đọc, rồi trả khung Zalo về hội thoại cũ; model
+  chỉ nhận kết quả một lần để tổng hợp. Trước khi mở mỗi hội thoại app **ghi lại số tin chưa đọc** (mở là Zalo đánh
+  dấu đã xem) và bản tổng hợp nêu "bạn chưa đọc / đã đọc" cho từng nhóm. Đang xem Zalo thì khung hiện thanh báo
+  "Trợ lý AI đang gom tin (i/n)…" kèm nút **Dừng**; tự bấm sang hội thoại khác giữa chừng thì phần đọc dở bị bỏ chứ
+  không ghi nhầm. Giới hạn: 12 hội thoại và ~2 phút mỗi lần gọi, 40 000 ký tự mỗi hội thoại. `open_chat` giữ nguyên
+  (vẫn không chuyển hội thoại khi người dùng đang xem). Hai skill Zalo trong `configs/ai-skills.json` đã đổi sang
+  dùng `collect_chats` (bản cũ sao lưu cạnh nó). **Đã kiểm:** ghép tin + đọc mốc ngày (test đơn vị); script mở /
+  đọc / cuộn / thanh báo trên một trang chat GIẢ bằng Electron ẩn (400 tin liền mạch, huy hiệu chưa đọc, nút Dừng).
+  **Chưa kiểm:** chưa chạy trên chat.zalo.me thật — cách nhận khung tin (vùng cuộn lớn nhất bên phải danh sách), dòng
+  phân cách ngày và huy hiệu chưa đọc của Zalo thật là suy đoán có căn cứ, chưa đo. Chưa nối kho tin của nhánh Zalo
+  API (listener đang không đăng nhập được từ 23/11 — lỗi 102).
 - **Nút Cập nhật không còn bị chặn chỉ vì đang có code sửa dở.** Trước đây hễ thư mục app có thay đổi chưa commit
   là từ chối, phải cất tạm (stash) mới kéo được. Giờ chỉ chặn khi file đang sửa dở **trùng** với file mà bản mới
   đụng tới (so tên file bằng git, kể cả file đổi tên, tên có dấu, thư mục mới chưa add); không trùng thì kéo về

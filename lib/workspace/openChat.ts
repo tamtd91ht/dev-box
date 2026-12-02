@@ -33,6 +33,9 @@ export interface OpenChatResult {
   scanned: number;
   /** 'tìm kiếm' nếu phải mở qua ô tìm kiếm của Zalo. */
   via: string;
+  /** Số tin CHƯA ĐỌC trên dòng hội thoại NGAY TRƯỚC khi bấm mở (mở là Zalo đánh dấu đã xem).
+   *  0 = đã đọc hết; -1 = không rõ (mở qua ô tìm kiếm — dòng kết quả không có huy hiệu). */
+  unread: number;
 }
 
 const json = (v: unknown) => JSON.stringify(v ?? null);
@@ -57,7 +60,7 @@ export function buildOpenChatScript(
   },
 ): string {
   return `(async function(){
-  var R = { ok:false, error:'', opened:'', title:'', prev:'', prevTab:'', candidates:[], scanned:0, via:'' };
+  var R = { ok:false, error:'', opened:'', title:'', prev:'', prevTab:'', candidates:[], scanned:0, via:'', unread:-1 };
   try {
     var WANT=${json(opts.name)}, EXACT=${opts.exact ? 'true' : 'false'}, TAB=${json(opts.tab ?? '')};
     var MORE_WAITS=6, TABS=${json(LIST_TABS)}, PARK=${json(opts.parkNames ?? [])}, ONLY_IF=${json(opts.onlyIfOpen ?? '')}, VIA=${json(opts.via ?? '')};
@@ -300,8 +303,23 @@ ${prelude(json(dir.listSelectors ?? []), json(dir.itemSelectors ?? []), json(dir
       return pick.el;
     }
 
+    // Huy hiệu chưa đọc của một dòng: thẻ lá chỉ chứa số ("3", "5+", "99+") — giờ ("26 phút",
+    // "10:30", "30/07") không bao giờ là số trần. Không có số mà dòng mang class unread → 1.
+    function unreadIn(row){
+      try {
+        var leaves = row.querySelectorAll('*');
+        for(var i=0;i<leaves.length;i++){
+          if(leaves[i].children.length) continue;
+          var t = String(leaves[i].textContent||'').replace(/\\s+/g,'');
+          if(/^\\d{1,3}\\+?$/.test(t) && visible(leaves[i])) return parseInt(t, 10) || 1;
+        }
+        if(/unread/i.test(String(row.className||'')) || row.querySelector('[class*="unread"]')) return 1;
+        return 0;
+      } catch(_){ return -1; }
+    }
     async function openRow(row, nmOverride){
       var nm = nmOverride || nameIn(row);
+      R.unread = R.via ? -1 : unreadIn(row);
       realClick(row);
       await sleep(1100);
       if(R.via) { closeSearch(); await sleep(300); }
