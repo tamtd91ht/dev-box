@@ -14,6 +14,11 @@
 //   3. Chỉ merge --ff-only. Không reset --hard, không checkout -f, không
 //      clean. Không có đường nào trong file này làm mất việc chưa commit của
 //      người dùng — trường hợp xấu nhất là nó từ chối chạy.
+//   4. Có thay đổi chưa commit KHÔNG còn là lý do từ chối. Chỉ từ chối khi một
+//      file đang sửa dở TRÙNG với file mà bản mới đụng tới (blockingFiles) —
+//      so hai danh sách tên file, không cần đoán. File không trùng thì git
+//      fast-forward ngay trên working tree bẩn và để nguyên chúng. Nếu phép so
+//      sót ca nào, `merge --ff-only` tự từ chối trước khi ghi bất cứ gì.
 //
 // HAI CỬA VÀO, cùng một logic ở dưới:
 //   · nút ⬇ ở footer (components/UpdateButton) — chờ người dùng để ý badge,
@@ -114,6 +119,9 @@ export interface UpdateStatus {
   dirty: boolean;
   /** Tên file đang bẩn — panel liệt kê ra để người dùng biết vướng cái gì. */
   dirtyFiles: string[];
+  /** Phần của dirtyFiles mà bản mới cũng đụng tới — CHỈ những file này mới chặn
+   *  cập nhật. Rỗng = cập nhật được ngay, việc đang dở giữ nguyên. */
+  blockingFiles: string[];
   /** Các commit sắp được kéo về, mới nhất trước. */
   pending: PendingCommit[];
   /** Lần fetch gần nhất, epoch ms. */
@@ -137,6 +145,8 @@ export interface UpdateResult {
   followUpReason: string;
   /** Đã cất tạm thay đổi trước khi pull (người dùng chủ động chọn). */
   stashed: boolean;
+  /** Số file đang sửa dở được giữ nguyên qua lần cập nhật (không trùng bản mới). */
+  keptDirty: number;
 }
 
 /** Lỗi có `code` để client phân biệt ca xử lý được bằng nút. */
@@ -198,6 +208,7 @@ export async function getStatus(fetch = false): Promise<UpdateStatus> {
     behind: 0,
     dirty: false,
     dirtyFiles: [],
+    blockingFiles: [],
     pending: [],
     fetchedAt: lastFetchedAt,
     promptOnStart: PROMPT_ON_START,
@@ -249,17 +260,25 @@ export async function getStatus(fetch = false): Promise<UpdateStatus> {
   // (" M file" = sửa chưa add, "A  file" = mới thêm vào index). Trim trước rồi
   // slice(3) thì cắt lẹm mất ký tự đầu của tên file — "app/globals.css" thành
   // "pp/globals.css". Cắt theo cột trước, trim sau.
-  const dirtyFiles = (await git(['status', '--porcelain']))
-    .split('\n')
-    .filter((l) => l.trim() !== '')
-    .map((l) => l.slice(3).trim())
+  //
+  // core.quotePath=false: tên file có dấu tiếng Việt in nguyên văn thay vì dạng
+  // \303\241 — cần vậy để so khớp được với `git diff --name-only` ở dưới.
+  // Path có khoảng trắng được git bọc trong ngoặc kép.
+  const unquote = (p: string) => (p.startsWith('"') && p.endsWith('"') ? p.slice(1, -1) : p);
+  const dirtyFiles: string[] = [];
+  /** Mọi path mà thay đổi cục bộ chạm tới — gồm cả tên CŨ của file bị đổi tên. */
+  const dirtyTouched: string[] = [];
+  const statusOut = await git(['-c', 'core.quotePath=false', 'status', '--porcelain']);
+  for (const l of statusOut.split('\n')) {
+    if (l.trim() === '') continue;
+    const p = l.slice(3).trim();
     // Đổi tên hiện dạng "cũ -> mới"; chỉ tên mới mới là thứ đang có trên đĩa.
-    .map((p) => {
-      const arrow = p.indexOf(' -> ');
-      return arrow === -1 ? p : p.slice(arrow + 4);
-    })
-    // Path có khoảng trắng được git bọc trong ngoặc kép.
-    .map((p) => (p.startsWith('"') && p.endsWith('"') ? p.slice(1, -1) : p));
+    const arrow = p.indexOf(' -> ');
+    const now = unquote(arrow === -1 ? p : p.slice(arrow + 4));
+    dirtyFiles.push(now);
+    dirtyTouched.push(now);
+    if (arrow !== -1) dirtyTouched.push(unquote(p.slice(0, arrow)));
+  }
 
   // Một lệnh, hai số: đếm commit mỗi bên kể từ điểm rẽ nhánh.
   const [aheadRaw, behindRaw] = (
@@ -288,6 +307,23 @@ export async function getStatus(fetch = false): Promise<UpdateStatus> {
     });
   }
 
+  // File đang sửa dở mà bản mới cũng đụng tới. --no-renames để file bị đổi tên
+  // ở bản mới hiện cả tên cũ lẫn tên mới. So không phân biệt hoa thường (ổ đĩa
+  // Windows) — nhầm về phía "trùng" thì chỉ là hỏi thừa, không mất gì.
+  let blockingFiles: string[] = [];
+  if (behind > 0 && dirtyTouched.length > 0) {
+    const incoming = lines(
+      await git(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', 'HEAD', upstream]),
+    ).map((f) => unquote(f).toLowerCase());
+    const incomingSet = new Set(incoming);
+    const hit = (raw: string) => {
+      const p = raw.toLowerCase();
+      // Thư mục mới chưa add hiện là "dir/" — trùng nếu bản mới có file bên trong.
+      return p.endsWith('/') ? incoming.some((f) => f.startsWith(p)) : incomingSet.has(p);
+    };
+    blockingFiles = [...new Set(dirtyTouched.filter(hit))];
+  }
+
   return {
     isRepo: true,
     branch,
@@ -297,6 +333,7 @@ export async function getStatus(fetch = false): Promise<UpdateStatus> {
     behind,
     dirty: dirtyFiles.length > 0,
     dirtyFiles,
+    blockingFiles,
     pending,
     fetchedAt: lastFetchedAt,
     promptOnStart: PROMPT_ON_START,
@@ -363,12 +400,15 @@ export async function pullUpdate(stashFirst = false): Promise<UpdateResult> {
     throw new UpdateError(before.reason || 'Không cập nhật được.', 'NOT_REPO');
   }
 
-  if (before.dirty) {
+  // Chỉ file TRÙNG với bản mới mới chặn. Sửa dở ở chỗ khác thì cứ kéo về —
+  // fast-forward không đụng tới chúng.
+  let stashed = false;
+  if (before.blockingFiles.length > 0) {
     if (!stashFirst) {
       throw new UpdateError(
-        'Thư mục app đang có thay đổi chưa commit.',
+        'Bản mới sửa đúng những file bạn đang sửa dở.',
         'DIRTY',
-        before.dirtyFiles,
+        before.blockingFiles,
       );
     }
     // -u để gom cả file mới chưa add — bỏ sót chúng thì pull vẫn có thể đè lên.
@@ -379,7 +419,9 @@ export async function pullUpdate(stashFirst = false): Promise<UpdateResult> {
       '-m',
       `devbox-selfupdate ${new Date().toISOString()}`,
     ]);
+    stashed = true;
   }
+  const keptDirty = stashed ? 0 : before.dirtyFiles.length;
 
   if (before.behind === 0) {
     return {
@@ -389,7 +431,8 @@ export async function pullUpdate(stashFirst = false): Promise<UpdateResult> {
       count: 0,
       followUp: 'reload',
       followUpReason: 'Đang ở bản mới nhất.',
-      stashed: stashFirst && before.dirty,
+      stashed,
+      keptDirty,
     };
   }
 
@@ -400,6 +443,17 @@ export async function pullUpdate(stashFirst = false): Promise<UpdateResult> {
     });
   } catch (err) {
     const msg = (err as Error).message;
+    // Lưới an toàn: phép so tên file ở getStatus sót một ca nào đó (file bị
+    // .gitignore mà bản mới lại thêm vào, chẳng hạn). Git từ chối TRƯỚC khi ghi
+    // gì nên working tree còn nguyên — đưa về đúng luồng "cất tạm" quen thuộc.
+    if (/would be overwritten by merge/i.test(msg)) {
+      const named = msg.split('\n').filter((l) => /^\s+\S/.test(l)).map((l) => l.trim());
+      throw new UpdateError(
+        'Bản mới sửa đúng những file bạn đang sửa dở.',
+        'DIRTY',
+        named.length > 0 ? named : before.dirtyFiles,
+      );
+    }
     // --ff-only từ chối = hai nhánh đã rẽ đôi. Nói bằng tiếng người, vì đây là
     // ca duy nhất người dùng buộc phải tự xử lý bằng tab Git/terminal.
     if (/not possible to fast-forward|Not possible to fast-forward|divergent/i.test(msg)) {
@@ -428,6 +482,7 @@ export async function pullUpdate(stashFirst = false): Promise<UpdateResult> {
     count: before.behind,
     followUp,
     followUpReason: reason,
-    stashed: stashFirst && before.dirty,
+    stashed,
+    keptDirty,
   };
 }

@@ -61,6 +61,7 @@ interface UpdateResult {
   followUp: FollowUp;
   followUpReason: string;
   stashed: boolean;
+  keptDirty: number;
 }
 
 class ApiError extends Error {
@@ -160,7 +161,8 @@ export default function UpdatePrompt() {
         kind: 'ok',
         text:
           `Đã tải ${r.count} thay đổi (${r.fromHead} → ${r.toHead}).` +
-          (r.stashed ? ' Thay đổi cũ đã cất tạm, lấy lại bằng "git stash pop".' : ''),
+          (r.stashed ? ' Thay đổi cũ đã cất tạm, lấy lại bằng "git stash pop".' : '') +
+          (r.keptDirty > 0 ? ` ${r.keptDirty} file bạn đang sửa dở vẫn giữ nguyên.` : ''),
       });
       // followUp='reload' thì làm luôn: người dùng đã đồng ý cập nhật, bắt bấm
       // thêm một nút "tải lại" nữa là thừa. restart/install mới cần hỏi vì nó
@@ -269,7 +271,7 @@ export default function UpdatePrompt() {
         {dirtyBlock && (
           <>
             <div className="cfgsync-row warn small">
-              Thư mục app đang có {dirtyBlock.length} thay đổi chưa commit:
+              Bản mới sửa đúng {dirtyBlock.length} file bạn đang sửa dở:
             </div>
             <ul className="upd-list">
               {dirtyBlock.slice(0, 6).map((f) => (

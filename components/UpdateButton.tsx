@@ -91,6 +91,7 @@ interface UpdateResult {
   followUp: FollowUp;
   followUpReason: string;
   stashed: boolean;
+  keptDirty: number;
 }
 
 /** Lỗi kèm `code` để biết ca nào xử lý được bằng một nút nữa. */
@@ -207,7 +208,8 @@ export default function UpdateButton() {
         kind: 'ok',
         text:
           `Đã cập nhật ${r.count} thay đổi (${r.fromHead} → ${r.toHead}).` +
-          (r.stashed ? ' Thay đổi cũ đã cất tạm, lấy lại bằng "git stash pop".' : ''),
+          (r.stashed ? ' Thay đổi cũ đã cất tạm, lấy lại bằng "git stash pop".' : '') +
+          (r.keptDirty > 0 ? ` ${r.keptDirty} file bạn đang sửa dở vẫn giữ nguyên.` : ''),
       });
       await refresh(false);
     } catch (e) {
@@ -414,7 +416,7 @@ export default function UpdateButton() {
               {dirtyBlock && (
                 <>
                   <div className="cfgsync-row warn small">
-                    Thư mục app đang có {dirtyBlock.length} thay đổi chưa commit:
+                    Bản mới sửa đúng {dirtyBlock.length} file bạn đang sửa dở:
                   </div>
                   <ul className="upd-list">
                     {dirtyBlock.slice(0, 6).map((f) => (

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Nút Cập nhật không còn bị chặn chỉ vì đang có code sửa dở.** Trước đây hễ thư mục app có thay đổi chưa commit
+  là từ chối, phải cất tạm (stash) mới kéo được. Giờ chỉ chặn khi file đang sửa dở **trùng** với file mà bản mới
+  đụng tới (so tên file bằng git, kể cả file đổi tên, tên có dấu, thư mục mới chưa add); không trùng thì kéo về
+  ngay và việc đang dở giữ nguyên, thông báo ghi rõ "N file bạn đang sửa dở vẫn giữ nguyên". Khi trùng, hộp thoại
+  chỉ liệt kê đúng các file trùng, vẫn có nút "Cất tạm rồi cập nhật". Vẫn chỉ `merge --ff-only`: nếu phép so sót,
+  git tự từ chối trước khi ghi gì. **Đã kiểm:** ba ca (không trùng / trùng / cất tạm) trên repo giả qua
+  `lib/selfUpdate.ts`. **Chưa kiểm:** chưa bấm thử trong app thật; không phát hiện được ca "không trùng file nhưng
+  code mới làm hỏng code đang sửa dở" (ví dụ bản mới đổi tên hàm mà code dở đang gọi).
+
 ### Added
 
 - **Tab Ảnh — nút "✕ Đóng" để thoát khỏi ảnh đang sửa.** Nằm cạnh tên ảnh trên thanh trên; đóng xong về màn hình
