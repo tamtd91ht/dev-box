@@ -213,10 +213,14 @@ export const guestBusyVisibleJs = (visible: boolean) => `(function(){
 
 const tidy = (s: string) => s.replace(/\s+/g, ' ').trim();
 
-/** Bỏ dòng trống, gọn khoảng trắng. */
+/** Chữ thừa của giao diện Zalo lẫn trong innerText khung tin (ĐO ĐƯỢC 02/12/2026): mã các nút
+ *  thả cảm xúc ẩn dưới mỗi tin, và trạng thái gửi. Không phải nội dung chat. */
+const UI_NOISE = /^(\/-strong|\/-heart|:>|:o|:-\(\(|:-h|Đã nhận|Đã gửi|Đã xem)$/;
+
+/** Bỏ dòng trống + chữ thừa của giao diện, gọn khoảng trắng. */
 export function cleanLines(raw: string[]): string[] {
   const out: string[] = [];
-  for (const l of raw) { const t = tidy(l); if (t) out.push(t); }
+  for (const l of raw) { const t = tidy(l); if (t && !UI_NOISE.test(t)) out.push(t); }
   return out;
 }
 
@@ -228,18 +232,30 @@ export function cleanLines(raw: string[]): string[] {
 export function mergeOlder(acc: string[], snap: string[]): { lines: string[]; gap: boolean } {
   if (!acc.length) return { lines: snap, gap: false };
   if (!snap.length) return { lines: acc, gap: false };
-  const n = Math.min(6, acc.length);
-  for (let len = n; len >= Math.min(2, n); len--) {
-    // Lấy chỗ khớp CUỐI CÙNG trong snap: dòng lặp ("ok", "👍") nằm rải rác, đoạn nối thật ở gần cuối.
+  // Neo = một cụm dòng liên tiếp của phần đã gom, tìm lại trong lần đọc mới. ĐO ĐƯỢC trên
+  // chat.zalo.me (02/12/2026): vài dòng ĐẦU của phần đã gom hay đổi giữa hai lần đọc (ảnh nạp
+  // dần, trạng thái "Đã nhận"…) → chỉ thử neo ở đầu thì hụt và cả đoạn bị chép lặp. Nên trượt
+  // neo xuống sâu dần (tới 60 dòng), bỏ neo quá ngắn chữ (dòng lặp "ok", giờ… dễ khớp nhầm).
+  const maxStart = Math.min(60, Math.max(0, acc.length - 2));
+  for (let s = 0; s <= maxStart; s++) {
+    const len = Math.min(4, acc.length - s);
+    if (len < 2) break;
+    let chars = 0;
+    for (let i = 0; i < len; i++) chars += acc[s + i].length;
+    if (chars < 24 && s < maxStart) continue;
+    // Lấy chỗ khớp CUỐI CÙNG trong snap: đoạn nối thật ở gần cuối lần đọc mới.
     for (let p = snap.length - len; p >= 0; p--) {
       let same = true;
-      for (let i = 0; i < len; i++) if (snap[p + i] !== acc[i]) { same = false; break; }
+      for (let i = 0; i < len; i++) if (snap[p + i] !== acc[s + i]) { same = false; break; }
       if (!same) continue;
       // snap còn dài hơn phần đã gom kể từ điểm nối (khung giữ hết tin + có tin mới tới) → lấy snap.
-      if (snap.length - p >= acc.length) return { lines: snap, gap: false };
-      return { lines: [...snap.slice(0, p), ...acc], gap: false };
+      if (snap.length - p >= acc.length - s) return { lines: snap, gap: false };
+      return { lines: [...snap.slice(0, p), ...acc.slice(s)], gap: false };
     }
   }
+  // Không nối được. Lần đọc mới dài hơn hẳn → khung giữ hết tin trong DOM, nó đã bao trọn phần
+  // cũ: lấy nó, đừng chép lặp. Ngắn hơn (danh sách ảo) thì mới ghép kèm dấu hụt.
+  if (snap.length >= acc.length) return { lines: snap, gap: true };
   return { lines: [...snap, '… (có thể thiếu vài tin ở đoạn này) …', ...acc], gap: true };
 }
 

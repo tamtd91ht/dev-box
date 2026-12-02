@@ -310,6 +310,9 @@ ${prelude(json(dir.listSelectors ?? []), json(dir.itemSelectors ?? []), json(dir
         var leaves = row.querySelectorAll('*');
         for(var i=0;i<leaves.length;i++){
           if(leaves[i].children.length) continue;
+          // ĐO ĐƯỢC trên chat.zalo.me (02/12/2026): avatar nhóm có ô "+12" (số thành viên còn lại,
+          // .zavatar-multi .a-child) — KHÔNG phải số chưa đọc. Bỏ cả avatar, nhãn giờ và chữ xem trước.
+          if(leaves[i].closest('[class*="avatar"], .preview-time, .z-conv-message, .conv-item-body')) continue;
           var t = String(leaves[i].textContent||'').replace(/\\s+/g,'');
           if(/^\\d{1,3}\\+?$/.test(t) && visible(leaves[i])) return parseInt(t, 10) || 1;
         }

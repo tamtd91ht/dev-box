@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Trợ lý AI — gom tin Zalo (`collect_chats`): hai lỗi lộ ra khi chạy trên chat.zalo.me thật (02/12/2026).**
+  (1) Số "chưa đọc" bị nhận nhầm từ ô "+12" của avatar nhóm (số thành viên còn lại) — giờ bỏ qua avatar, nhãn giờ và
+  chữ xem trước. (2) Một số nhóm bị chép lặp cả đoạn vì vài dòng đầu của phần đã gom đổi giữa hai lần đọc nên không
+  tìm được chỗ nối — giờ trượt điểm neo xuống sâu hơn, và khi lần đọc mới đã bao trọn phần cũ thì lấy nó thay vì
+  ghép lặp. Bỏ thêm chữ thừa của giao diện Zalo lẫn trong tin (mã nút thả cảm xúc, "Đã nhận"). **Đã kiểm trên Zalo
+  thật** (lái các script của app qua cổng gỡ lỗi): gom 58 hội thoại có tin trong ngày hết ~6,5 phút, nhận đúng dòng
+  phân cách "Hôm nay / HH:mm Hôm nay / Hôm qua / dd/mm/yyyy", 4 nhóm từng bị lặp ghép liền mạch sau khi sửa, lớp khoá
+  hiện đúng trong khung Zalo. **Chưa kiểm:** trường hợp hội thoại CÓ tin chưa đọc (lúc thử mọi hội thoại đều đã đọc
+  nên chỉ thấy số 0); chạy trọn luồng qua bảng trợ lý (model gọi `collect_chats`); giới hạn 12 hội thoại / lần gọi
+  còn thấp so với ~58 hội thoại một ngày.
+
 ### Changed
 
 - **Trợ lý AI — báo "đang tổng hợp dữ liệu" và KHOÁ màn hình trợ lý đang điều khiển, có nút Huỷ.** Khi trợ lý chỉ
