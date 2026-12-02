@@ -42,8 +42,8 @@ import { enqueue } from './automation/wsSend';
 import { listGuests } from './workspace/guests';
 import { buildOpenChatScript, type OpenChatResult } from './workspace/openChat';
 import {
-  buildBannerScript, buildCollectReadScript, cleanLines, mergeOlder, oldestDay,
-  COLLECT_RESET_JS, COLLECT_SCROLL_UP_JS, type CollectRead,
+  buildCollectReadScript, buildGuestBusyScript, cleanLines, guestBusyPauseJs, guestBusyVisibleJs, mergeOlder, oldestDay,
+  AI_BUSY_CANCEL_MARK, AI_BUSY_FOCUS_MARK, COLLECT_RESET_JS, COLLECT_SCROLL_UP_JS, type CollectRead,
 } from './workspace/collectChat';
 import { getPlugin } from './workspace/plugins';
 
@@ -207,6 +207,7 @@ function setTarget(t: Target | null): void {
 export function pinTarget(name: string): void {
   openedViews.clear();
   resetLinks();
+  agentBusy = null;
   const panes = visiblePanes();
   setTarget({ panes, webviews: panes.flatMap((p) => [...p.querySelectorAll<WebviewEl>('webview')].filter(onScreen)), name });
 }
@@ -214,6 +215,8 @@ export function pinTarget(name: string): void {
 /** Câu hỏi xong / dừng: bỏ ghim (pane về ẩn như thường) — lần sau đọc theo màn hình đang hiện.
  *  Hội thoại Zalo trợ lý đã chuyển sang thì mở lại hội thoại cũ (chạy nền, không chờ). */
 export function releaseTarget(): void {
+  agentBusy = null;
+  void clearBusy();
   setTarget(null);
   void restoreChats();
 }
@@ -677,6 +680,192 @@ async function openLink(url: string, partition: string | undefined, screenName: 
   return `Đã mở link ${url} trong một tab Browser MỚI ở NỀN (người dùng vẫn ở màn hình của họ). Từ giờ đọc / cuộn làm trên trang này.\n${await snapshot(screenName)}`;
 }
 
+// ── Báo "trợ lý đang làm việc" + KHOÁ màn hình trợ lý đang điều khiển ────────
+//
+// Người dùng phải BIẾT trợ lý đang dùng màn hình nào, và không được vô tình bấm /
+// cuộn làm lệch thứ trợ lý đang đọc:
+//   · 'notice' — trợ lý chỉ ĐỌC màn hình: hiện thẻ báo, màn hình vẫn dùng bình thường.
+//   · 'lock'   — trợ lý đang ĐIỀU KHIỂN (cuộn, bấm, chuyển hội thoại Zalo): phủ lớp khoá,
+//                người dùng không thao tác được với màn hình đó — sang menu khác thì thoải mái.
+// Cả hai đều có nút HUỶ: dừng việc trợ lý đang làm và mở khoá ngay.
+// Hai tầng, vì HTML của app không nổi lên trên <webview> được:
+//   · trang web nhúng → lớp báo chèn TRONG guest (lib/workspace/collectChat.ts),
+//   · phần giao diện của app (pane thường, thanh công cụ quanh webview) → một lớp
+//     position:fixed trên <body>, bám theo khung của pane (không nằm trong pane nên
+//     trợ lý đọc pane không thấy chữ / nút của chính lớp này).
+
+type BusyMode = 'notice' | 'lock';
+
+const BUSY_TEXT: Record<BusyMode, string> = {
+  notice: '🤖 Trợ lý AI đang đọc màn hình này để tổng hợp dữ liệu.',
+  lock: '🤖 Trợ lý AI đang thao tác trên màn hình này để tổng hợp dữ liệu — tạm khoá. Bạn có thể chuyển sang menu khác.',
+};
+
+let busyMode: BusyMode | null = null;
+const busyGuests = new Set<WebviewEl>();
+/** pane → lớp phủ trên <body>. */
+const busyHosts = new Map<HTMLElement, { el: HTMLElement; card: HTMLElement; text: HTMLElement }>();
+let busyTimer: ReturnType<typeof setInterval> | undefined;
+const busyHooked = new WeakSet<WebviewEl>();
+/** Mức báo của câu hỏi đang chạy (các hành động do model lái). null = chưa chạm màn hình nào. */
+let agentBusy: BusyMode | null = null;
+/** collect_chats đang chạy → Huỷ chỉ dừng lần gom (trợ lý vẫn trả lời bằng phần đã có). */
+let collecting = false;
+let collectCancelled = false;
+const cancelHooks = new Set<() => void>();
+
+/** AiChat đăng ký: người dùng bấm Huỷ trên lớp báo / khoá → dừng câu hỏi đang chạy. */
+export function onAiCancel(cb: () => void): () => void {
+  cancelHooks.add(cb);
+  return () => { cancelHooks.delete(cb); };
+}
+
+/** AiChat gọi khi người dùng bấm Dừng trong bảng chat: lần gom tin đang chạy (nếu có) dừng
+ *  ngay sau bước hiện tại, trả hội thoại cũ và gỡ khoá — không chạy tiếp ở nền. */
+export function abortActions(): void {
+  if (collecting) collectCancelled = true;
+}
+
+function cancelBusy(): void {
+  if (collecting) { collectCancelled = true; return; } // collectChats tự gỡ khoá sau khi trả hội thoại cũ
+  agentBusy = null;
+  void clearBusy();
+  for (const cb of cancelHooks) { try { cb(); } catch (e) { console.warn('[aiScreen] cancel hook lỗi', e); } }
+}
+
+const focusHostWindow = () => { void window.workspace?.focusHost?.().catch(() => {}); };
+
+function hookGuest(wv: WebviewEl): void {
+  if (busyHooked.has(wv)) return;
+  busyHooked.add(wv);
+  wv.addEventListener('console-message', (e) => {
+    const m = (e as unknown as { message?: string }).message;
+    if (m === AI_BUSY_CANCEL_MARK) cancelBusy();
+    // Bấm vào lớp khoá làm guest nhận focus ở tầng native → phím gõ sẽ rơi vào trang
+    // (ô soạn tin của hội thoại trợ lý vừa mở!). Kéo focus về cửa sổ chính.
+    else if (m === AI_BUSY_FOCUS_MARK) focusHostWindow();
+  });
+}
+
+const guestBusy = (wv: WebviewEl, mode: BusyMode | 'off', text: string) =>
+  deadline(wv.executeJavaScript(buildGuestBusyScript(mode, text)), 3000, 'lớp báo trong trang').catch(() => false);
+
+function makeHostBusy(): { el: HTMLElement; card: HTMLElement; text: HTMLElement } {
+  const el = document.createElement('div');
+  el.className = 'ai-busy-layer';
+  Object.assign(el.style, { position: 'fixed', zIndex: '60', display: 'none' } as Partial<CSSStyleDeclaration>);
+  const card = document.createElement('div');
+  Object.assign(card.style, {
+    position: 'absolute', top: '10px', left: '50%', transform: 'translateX(-50%)',
+    background: '#1f2937', color: '#fff', padding: '9px 12px', borderRadius: '10px',
+    font: '13px/1.45 system-ui, "Segoe UI", sans-serif', boxShadow: '0 6px 24px rgba(0,0,0,.4)',
+    display: 'flex', alignItems: 'center', gap: '12px', maxWidth: 'min(640px, 92%)',
+    pointerEvents: 'auto', cursor: 'default',
+  } as Partial<CSSStyleDeclaration>);
+  const text = document.createElement('span');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'Huỷ';
+  Object.assign(btn.style, {
+    border: '0', borderRadius: '6px', padding: '5px 12px', cursor: 'pointer',
+    background: '#ef4444', color: '#fff', font: 'inherit', flex: 'none',
+  } as Partial<CSSStyleDeclaration>);
+  btn.addEventListener('click', (ev) => { ev.stopPropagation(); text.textContent = 'Đang huỷ…'; cancelBusy(); });
+  card.append(text, btn);
+  el.append(card);
+  document.body.append(el);
+  return { el, card, text };
+}
+
+/** Đặt lớp phủ đúng khung của pane; pane ẩn (người dùng ở menu khác) thì ẩn theo. */
+function syncHostBusy(): void {
+  for (const [pane, h] of busyHosts) {
+    const r = pane.getBoundingClientRect();
+    const shown = pane.isConnected && pane.getAttribute('aria-hidden') !== 'true' && r.width > 40 && r.height > 40
+      && r.right > 0 && r.left < window.innerWidth;
+    if (!shown) { h.el.style.display = 'none'; continue; }
+    Object.assign(h.el.style, {
+      display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`,
+      pointerEvents: busyMode === 'lock' ? 'auto' : 'none',
+      background: busyMode === 'lock' ? 'rgba(15,23,42,.16)' : 'transparent',
+      cursor: busyMode === 'lock' ? 'not-allowed' : 'default',
+    } as Partial<CSSStyleDeclaration>);
+    // Pane có trang web đang hiện → thẻ báo đã nằm trong trang đó, khỏi hiện hai thẻ.
+    const inGuest = [...busyGuests].some((w) => pane.contains(w) && onScreen(w));
+    h.card.style.display = inGuest ? 'none' : 'flex';
+  }
+}
+
+/** Bật / đổi lớp báo cho ĐÚNG các trang web + pane này (cái không còn trong danh sách thì gỡ). */
+async function showBusy(mode: BusyMode, text: string, wvs: WebviewEl[], panes: HTMLElement[]): Promise<void> {
+  busyMode = mode;
+  for (const wv of [...busyGuests]) {
+    if (wvs.includes(wv) && wv.isConnected) continue;
+    busyGuests.delete(wv);
+    if (wv.isConnected) await guestBusy(wv, 'off', '');
+  }
+  for (const wv of wvs) {
+    hookGuest(wv);
+    busyGuests.add(wv);
+    await guestBusy(wv, mode, text);
+  }
+  for (const [pane, h] of [...busyHosts]) {
+    if (panes.includes(pane) && pane.isConnected) continue;
+    h.el.remove();
+    busyHosts.delete(pane);
+  }
+  for (const pane of panes) {
+    let h = busyHosts.get(pane);
+    if (!h) { h = makeHostBusy(); busyHosts.set(pane, h); }
+    h.text.textContent = text;
+  }
+  syncHostBusy();
+  if (busyHosts.size && busyTimer === undefined) busyTimer = setInterval(syncHostBusy, 400);
+  if (mode === 'lock') {
+    // Chỉ khi người dùng ĐANG NHÌN thứ bị khoá: bỏ focus khỏi nó (không cướp focus của
+    // màn hình khác họ đang gõ dở).
+    const vis = visiblePanes();
+    const act = document.activeElement as HTMLElement | null;
+    if (act && act !== document.body && panes.some((p) => vis.includes(p) && p.contains(act)) && act.tagName !== 'WEBVIEW') act.blur();
+    if (wvs.some((w) => onScreen(w))) focusHostWindow();
+  }
+}
+
+async function clearBusy(): Promise<void> {
+  busyMode = null;
+  if (busyTimer !== undefined) { clearInterval(busyTimer); busyTimer = undefined; }
+  for (const h of busyHosts.values()) h.el.remove();
+  busyHosts.clear();
+  const wvs = [...busyGuests];
+  busyGuests.clear();
+  for (const wv of wvs) if (wv.isConnected) await guestBusy(wv, 'off', '');
+}
+
+/** Áp mức báo của câu hỏi đang chạy lên màn hình ĐÍCH hiện tại (đích đổi thì lớp báo đi theo). */
+async function syncAgentBusy(): Promise<void> {
+  if (!agentBusy || !target) return;
+  const wvs = target.webviews.filter((w) => w.isConnected);
+  // Đích là hội thoại Zalo: chỉ báo trong đúng khung tài khoản đó — rail tài khoản / app khác của Workspace vẫn dùng được.
+  const panes = target.chat ? [] : target.panes.filter((p) => p.isConnected);
+  await showBusy(agentBusy, BUSY_TEXT[agentBusy], wvs, panes);
+}
+
+/** Ẩn / hiện thẻ báo quanh một lần chụp màn hình (vẫn khoá) — ảnh gửi model không dính thẻ. */
+async function busyVisible(visible: boolean): Promise<void> {
+  for (const h of busyHosts.values()) h.el.style.opacity = visible ? '1' : '0';
+  for (const wv of busyGuests) {
+    if (wv.isConnected) await deadline(wv.executeJavaScript(guestBusyVisibleJs(visible)), 2000, 'ẩn lớp báo').catch(() => false);
+  }
+}
+
+/** Lăn chuột THẬT vào một guest đang bị khoá: tạm nhả lớp khoá để cú lăn tới được trang. */
+async function wheelThrough<T>(wv: WebviewEl, fn: () => Promise<T>): Promise<T> {
+  const locked = busyGuests.has(wv);
+  if (locked) await deadline(wv.executeJavaScript(guestBusyPauseJs(true)), 2000, 'nhả lớp khoá').catch(() => false);
+  try { return await fn(); }
+  finally { if (locked && wv.isConnected) await deadline(wv.executeJavaScript(guestBusyPauseJs(false)), 2000, 'bật lớp khoá').catch(() => false); }
+}
+
 // ── Hội thoại Zalo (Workspace) ───────────────────────────────────────────────
 //
 // "Phân tích nhóm A" trong khi người dùng ở menu khác / đang đọc hội thoại B:
@@ -858,7 +1047,7 @@ async function collectOpenChat(wv: WebviewEl, listSel: string[], expectTitle: st
   for (let page = 0; ; page++) {
     let r: CollectRead;
     try { r = await read(); } catch (e) { note = `đọc khung tin lỗi (${(e as Error).message})`; break; }
-    if (r.stop) return { lines: acc, note: 'người dùng bấm Dừng', aborted: 'stop' };
+    if (r.stop || collectCancelled) return { lines: acc, note: 'người dùng bấm Huỷ', aborted: 'stop' };
     if (!r.ok) { note = r.error || 'không đọc được khung tin'; break; }
     // Người dùng tự bấm sang hội thoại khác → chữ vừa đọc là của hội thoại KHÁC: bỏ, không ghép.
     if (expectTitle && r.title && normName(r.title) !== normName(expectTitle)) {
@@ -882,7 +1071,8 @@ async function collectOpenChat(wv: WebviewEl, listSel: string[], expectTitle: st
       let id = -1;
       try { id = wv.getWebContentsId(); } catch { /* chưa attach */ }
       if (wheel && id > 0 && typeof r.x === 'number' && typeof r.y === 'number') {
-        try { moved = !!(await deadline(wheel(id, r.x, r.y, 0, -Math.max(120, Math.round(r.ch * 0.8))), 6000, 'lăn chuột'))?.ok; } catch { /* bỏ qua */ }
+        const x = r.x, y = r.y;
+        try { moved = !!(await wheelThrough(wv, () => deadline(wheel(id, x, y, 0, -Math.max(120, Math.round(r.ch * 0.8))), 6000, 'lăn chuột')))?.ok; } catch { /* bỏ qua */ }
       }
     }
     await sleep(moved ? 350 : 800);
@@ -915,18 +1105,15 @@ async function collectChats(names: string[], sinceRaw: string | undefined, accou
   const keepTarget = target;
   const blocks: string[] = [];
   const skipped: string[] = [];
-  const bannered = new Set<WebviewEl>();
-  const banner = (wv: WebviewEl, text: string) => {
-    if (text) bannered.add(wv);
-    return deadline(wv.executeJavaScript(buildBannerScript(text)), 3000, 'thanh báo').catch(() => false);
-  };
   let stopped = false;
   let total = 0;
+  collecting = true;
+  collectCancelled = false;
 
   try {
     for (let i = 0; i < names.length; i++) {
       const name = names[i];
-      if (stopped) { skipped.push(`“${name}”: chưa đọc (người dùng bấm Dừng)`); continue; }
+      if (stopped || collectCancelled) { stopped = true; skipped.push(`“${name}”: chưa đọc (người dùng bấm Huỷ)`); continue; }
       if (Date.now() > deadlineAt) { skipped.push(`“${name}”: chưa đọc (hết thời gian cho lần gom — gọi collect_chats lần nữa với các tên còn lại)`); continue; }
       if (total > COLLECT_TOTAL_CHARS) { skipped.push(`“${name}”: chưa đọc (kết quả đã quá dài — gọi collect_chats lần nữa với các tên còn lại)`); continue; }
       const misses: string[] = [];
@@ -935,27 +1122,40 @@ async function collectChats(names: string[], sinceRaw: string | undefined, accou
         if (!g.ready) { misses.push(`"${g.label}": đang tải lại`); continue; }
         const wv = guestWebview(g.pluginId, g.instanceId);
         if (!wv) { misses.push(`"${g.label}": không tìm thấy khung trang`); continue; }
-        await banner(wv, `🤖 Trợ lý AI đang gom tin (${i + 1}/${names.length}: ${name}) — vui lòng chưa chuyển hội thoại, vài giây là xong`);
+        // KHOÁ đúng khung tài khoản Zalo này (lớp phủ trong trang + nút Huỷ) — rail tài khoản và các
+        // app khác của Workspace vẫn dùng được.
+        await showBusy('lock', `🤖 Trợ lý AI đang tổng hợp tin Zalo (${i + 1}/${names.length}: ${name}) — tạm khoá tài khoản này, vài giây là xong. Bạn có thể dùng menu / tài khoản khác.`, [wv], []);
+        // Mở + đọc trong CÙNG một lượt của hàng đợi tài khoản: automation gửi tin không chen vào
+        // giữa (nó sẽ chuyển hội thoại ngay dưới tay lần đọc).
         let r: OpenChatResult | null = null;
+        let c: Collected | null = null;
         try {
-          r = await enqueue(g.accountKey, () => deadline(
-            g.exec(buildOpenChatScript(plugin.directory!, { name }), false) as Promise<OpenChatResult>,
-            85_000, 'mở hội thoại Zalo',
-          ));
-        } catch (e) { misses.push(`"${g.label}": ${(e as Error).message}`); continue; }
+          await enqueue(g.accountKey, async () => {
+            r = await deadline(
+              g.exec(buildOpenChatScript(plugin.directory!, { name }), false) as Promise<OpenChatResult>,
+              60_000, 'mở hội thoại Zalo',
+            );
+            if (!r?.ok) return;
+            const had = switchedChats.get(g.accountKey);
+            switchedChats.set(g.accountKey, { prev: had ? had.prev : r.prev, prevTab: had ? had.prevTab : r.prevTab, opened: r.opened });
+            // Ghim khung này để nó vẫn vẽ / layout khi đang ẩn (innerText cần layout).
+            const pane = wv.closest<HTMLElement>('.body > main.workspace');
+            const holder = wv.closest<HTMLElement>('.ws-view');
+            if (pane) setTarget({ panes: [pane], webviews: [wv], holders: holder ? [holder] : [], name: `Zalo ${g.label} — ${r.opened}`, chat: true });
+            await sleep(500);
+            // Một hội thoại tối đa ~25 s đọc: cả lượt (mở + đọc) phải gọn trong hạn 90 s của hàng đợi.
+            c = await collectOpenChat(wv, listSel, r.title || r.opened, sinceMs, Math.min(deadlineAt, Date.now() + 25_000));
+            try { await deadline(wv.executeJavaScript(COLLECT_RESET_JS), 3000, 'trả khung tin'); } catch { /* bỏ qua */ }
+          });
+        } catch (e) { if (!c) { misses.push(`"${g.label}": ${(e as Error).message}`); continue; } }
+        // (gán trong closure — TS không lần theo được)
+        r = r as OpenChatResult | null;
+        c = c as Collected | null;
         if (!r?.ok) {
-          misses.push(`"${g.label}": ${r?.error ?? 'không có kết quả'}${r?.candidates?.length ? ` — tên gần giống: ${r.candidates.map((c) => `"${c}"`).join(', ')}` : ''}`);
+          misses.push(`"${g.label}": ${r?.error ?? 'không có kết quả'}${r?.candidates?.length ? ` — tên gần giống: ${r.candidates.map((x) => `"${x}"`).join(', ')}` : ''}`);
           continue;
         }
-        const had = switchedChats.get(g.accountKey);
-        switchedChats.set(g.accountKey, { prev: had ? had.prev : r.prev, prevTab: had ? had.prevTab : r.prevTab, opened: r.opened });
-        // Ghim khung này để nó vẫn vẽ / layout khi đang ẩn (innerText cần layout).
-        const pane = wv.closest<HTMLElement>('.body > main.workspace');
-        const holder = wv.closest<HTMLElement>('.ws-view');
-        if (pane) setTarget({ panes: [pane], webviews: [wv], holders: holder ? [holder] : [], name: `Zalo ${g.label} — ${r.opened}`, chat: true });
-        await sleep(500);
-        const c = await collectOpenChat(wv, listSel, r.title || r.opened, sinceMs, deadlineAt);
-        try { await deadline(wv.executeJavaScript(COLLECT_RESET_JS), 3000, 'trả khung tin'); } catch { /* bỏ qua */ }
+        if (!c) { misses.push(`"${g.label}": mở được nhưng không đọc được khung tin`); continue; }
         if (c.aborted === 'stop') stopped = true;
         // Người dùng tự chuyển hội thoại → hội thoại "đang mở" không còn là cái trợ lý mở: đừng khôi phục đè lên lựa chọn của họ.
         if (c.aborted === 'switched') switchedChats.delete(g.accountKey);
@@ -977,8 +1177,11 @@ async function collectChats(names: string[], sinceRaw: string | undefined, accou
       if (!done) skipped.push(`“${name}”: KHÔNG đọc được — ${misses.join('; ') || 'không có tài khoản Zalo sẵn sàng'}`);
     }
   } finally {
-    for (const wv of bannered) await banner(wv, '');
     await restoreChats();
+    // Gỡ khoá SAU khi đã trả hội thoại cũ: người dùng không thấy khung nhảy dưới tay mình.
+    collecting = false;
+    collectCancelled = false;
+    await clearBusy();
     setTarget(keepTarget && keepTarget.panes.every((p) => p.isConnected) ? keepTarget : null);
   }
 
@@ -1275,7 +1478,7 @@ async function doScroll(n: number, dir: ScrollDir, pages: number): Promise<strin
     // Mỗi cú lăn tối đa ~một màn hình; "tới cuối" thì lăn nhiều cú.
     const ticks = Math.min(Math.ceil(Math.abs(pages)), 12);
     for (let i = 0; i < ticks; i++) {
-      const res = await deadline(wheel(id, cx, cy, vert ? 0 : sign * step, vert ? sign * step : 0), 8000, 'lăn chuột');
+      const res = await wheelThrough(a.wv, () => deadline(wheel(id, cx, cy, vert ? 0 : sign * step, vert ? sign * step : 0), 8000, 'lăn chuột'));
       if (!res?.ok) return `Lăn chuột lỗi: ${res?.error ?? 'không rõ'}`;
       await sleep(120);
     }
@@ -1292,6 +1495,13 @@ export interface ScreenShot { name: string; mediaType: 'image/jpeg'; data: strin
  *  thẳng guest; không có → chụp vùng các pane của cửa sổ chính. Chạy ngoài
  *  Electron (preload cũ / trình duyệt thường) → [] và chỉ còn phần chữ. */
 export async function captureScreen(): Promise<ScreenShot[]> {
+  if (!busyMode) return captureScreenRaw();
+  await busyVisible(false);
+  try { return await captureScreenRaw(); }
+  finally { await busyVisible(true); }
+}
+
+async function captureScreenRaw(): Promise<ScreenShot[]> {
   const panes = curPanes();
   if (!panes.length) return [];
   const visible = targetVisible();
@@ -1503,8 +1713,22 @@ export function describeAction(a: AiAction, tabs: AiTab[]): string {
 /** Câu mở đầu kết quả khi người dùng từ chối một cú bấm — AiChat dựa vào để đánh dấu bước. */
 export const DENIED = 'Người dùng KHÔNG cho phép';
 
-/** Thực hiện một hành động; trả về chữ kết quả gửi lại cho model. Không ném lỗi. */
+/** Thực hiện một hành động; trả về chữ kết quả gửi lại cho model. Không ném lỗi.
+ *  Quanh mỗi hành động: báo cho người dùng biết trợ lý đang dùng màn hình nào — chỉ ĐỌC thì
+ *  thẻ báo, đã CUỘN / BẤM thì khoá màn hình đó tới hết câu hỏi (hoặc tới khi họ bấm Huỷ). */
 export async function runAction(a: AiAction, host: ActionHost): Promise<string> {
+  if (a.type !== 'collect_chats') {
+    if (a.type === 'scroll' || a.type === 'click') agentBusy = 'lock';
+    else agentBusy ??= 'notice';
+    await syncAgentBusy().catch(() => {});
+  }
+  const out = await runActionInner(a, host);
+  // Đích có thể vừa đổi (open_tab / open_link / open_chat); collect_chats thì đã tự gỡ khoá của nó.
+  await syncAgentBusy().catch(() => {});
+  return out;
+}
+
+async function runActionInner(a: AiAction, host: ActionHost): Promise<string> {
   try {
     if (a.type === 'open_tab') {
       const tab = host.tabs.find((t) => t.key === a.tab);

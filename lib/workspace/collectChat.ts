@@ -14,7 +14,8 @@
 //     khung tin giữ hết tin trong DOM lẫn khi nó là danh sách ảo chỉ giữ một đoạn.
 // Mốc dừng đọc từ dòng phân cách ngày ("Hôm qua", "dd/mm/yyyy").
 //
-// Phần chạy trong guest là CHỈ ĐỌC + cuộn + một thanh báo; không gõ, không gửi.
+// Phần chạy trong guest là CHỈ ĐỌC + cuộn + lớp báo/khoá (dùng chung cho mọi guest mà
+// trợ lý đang đọc — lib/aiScreen.ts); không gõ, không gửi.
 
 const json = (v: unknown) => JSON.stringify(v ?? null);
 
@@ -111,39 +112,102 @@ export const COLLECT_RESET_JS = `(function(){
   return true;
 })()`;
 
-/** Thanh báo NGAY TRONG trang Zalo (người dùng đang nhìn khung đó thì thấy) + nút Dừng.
- *  text rỗng → gỡ thanh. Đặt style qua CSSOM nên không vướng CSP của trang. */
-export function buildBannerScript(text: string): string {
+/** Dòng console guest in ra khi người dùng bấm Huỷ / bấm vào lớp khoá — renderer nghe bằng
+ *  sự kiện 'console-message' của <webview> (guest không có preload để gọi thẳng). */
+export const AI_BUSY_CANCEL_MARK = '__DBX_AI_BUSY__cancel';
+export const AI_BUSY_FOCUS_MARK = '__DBX_AI_BUSY__focus';
+
+export type GuestBusyMode = 'lock' | 'notice' | 'off';
+
+/**
+ * Lớp báo "Trợ lý AI đang làm việc" NGAY TRONG trang guest — HTML của app không nổi lên trên
+ * <webview> được (guest vẽ ở tầng native), nên thông báo cho khung web phải nằm trong chính nó.
+ *   · 'lock'   — phủ kín trang, nuốt mọi cú chuột / lăn (người dùng không thao tác được), thẻ báo + nút Huỷ.
+ *   · 'notice' — chỉ thẻ báo + nút Huỷ, trang vẫn dùng bình thường.
+ *   · 'off'    — gỡ.
+ * Nằm trong shadow root ĐÓNG: innerText của trang không dính chữ của thẻ (trợ lý đọc trang
+ * không thấy chính thông báo của mình), CSS của trang không lọt vào. Style đặt qua CSSOM nên
+ * không vướng CSP. Script của app bấm / cuộn bằng dispatchEvent thẳng vào phần tử nên KHÔNG bị
+ * lớp này chặn; riêng lăn chuột thật thì phải tạm nhả (GUEST_BUSY_PAUSE_JS).
+ * Bàn phím: không chặn phím (automation gửi tin bằng phím thật) — thay vào đó bỏ focus trong
+ * trang và báo renderer kéo focus về cửa sổ chính mỗi khi người dùng bấm vào lớp khoá.
+ */
+export function buildGuestBusyScript(mode: GuestBusyMode, text: string): string {
   return `(function(){
   try {
-    var ID = 'dbx-collect-banner';
-    var old = document.getElementById(ID);
-    var TEXT = ${json(text)};
-    if (!TEXT) { if (old) old.remove(); window.__dbxCollectStop = false; return true; }
-    if (!old) {
+    var ID = 'dbx-ai-busy', MODE = ${json(mode)}, TEXT = ${json(text)};
+    var host = document.getElementById(ID);
+    if (MODE === 'off') { if (host) host.remove(); window.__dbxCollectStop = false; return true; }
+    if (!host || !host.__dbx) {
+      if (host) host.remove();
       window.__dbxCollectStop = false;
-      old = document.createElement('div');
-      old.id = ID;
-      var s = old.style;
-      s.position = 'fixed'; s.top = '8px'; s.left = '50%'; s.transform = 'translateX(-50%)'; s.zIndex = '2147483647';
-      s.background = '#1f2937'; s.color = '#fff'; s.padding = '8px 12px'; s.borderRadius = '8px';
-      s.font = '13px/1.4 system-ui, sans-serif'; s.boxShadow = '0 4px 16px rgba(0,0,0,.35)';
-      s.display = 'flex'; s.alignItems = 'center'; s.gap = '10px'; s.maxWidth = '90vw';
-      var span = document.createElement('span'); span.id = ID + '-t';
+      host = document.createElement('div');
+      host.id = ID;
+      var root = host.attachShadow({ mode: 'closed' });
+      var wrap = document.createElement('div');
+      var card = document.createElement('div');
+      var span = document.createElement('span');
       var btn = document.createElement('button');
-      btn.textContent = 'Dừng';
+      btn.textContent = 'Huỷ';
+      var hs = host.style;
+      hs.position = 'fixed'; hs.left = '0'; hs.top = '0'; hs.width = '100vw'; hs.height = '100vh'; hs.zIndex = '2147483647';
+      var ws = wrap.style;
+      ws.position = 'absolute'; ws.left = '0'; ws.top = '0'; ws.right = '0'; ws.bottom = '0';
+      var cs = card.style;
+      cs.position = 'absolute'; cs.top = '10px'; cs.left = '50%'; cs.transform = 'translateX(-50%)';
+      cs.background = '#1f2937'; cs.color = '#fff'; cs.padding = '9px 12px'; cs.borderRadius = '10px';
+      cs.font = '13px/1.45 system-ui, "Segoe UI", sans-serif'; cs.boxShadow = '0 6px 24px rgba(0,0,0,.4)';
+      cs.display = 'flex'; cs.alignItems = 'center'; cs.gap = '12px'; cs.maxWidth = 'min(640px, 92vw)';
+      cs.pointerEvents = 'auto'; cs.cursor = 'default';
       var bs = btn.style;
-      bs.border = '0'; bs.borderRadius = '6px'; bs.padding = '4px 10px'; bs.cursor = 'pointer'; bs.background = '#ef4444'; bs.color = '#fff'; bs.font = 'inherit';
-      btn.addEventListener('click', function(ev){ ev.stopPropagation(); window.__dbxCollectStop = true; span.textContent = 'Đang dừng…'; }, true);
-      old.appendChild(span); old.appendChild(btn);
-      (document.body || document.documentElement).appendChild(old);
+      bs.border = '0'; bs.borderRadius = '6px'; bs.padding = '5px 12px'; bs.cursor = 'pointer';
+      bs.background = '#ef4444'; bs.color = '#fff'; bs.font = 'inherit'; bs.flex = 'none';
+      btn.addEventListener('click', function(ev){
+        ev.stopPropagation();
+        if (window.__dbxCollectStop) return;
+        window.__dbxCollectStop = true;
+        span.textContent = 'Đang huỷ…';
+        try { console.log(${json(AI_BUSY_CANCEL_MARK)}); } catch(_){}
+      }, true);
+      var swallow = function(ev){
+        if (ev.target === btn) return;
+        ev.stopPropagation();
+        if (ev.cancelable) ev.preventDefault();
+        if (ev.type === 'pointerdown') { try { console.log(${json(AI_BUSY_FOCUS_MARK)}); } catch(_){} }
+      };
+      ['pointerdown','mousedown','mouseup','click','dblclick','contextmenu','wheel','touchstart','dragstart'].forEach(function(t){
+        wrap.addEventListener(t, swallow, { capture: true, passive: false });
+      });
+      card.appendChild(span); card.appendChild(btn); wrap.appendChild(card); root.appendChild(wrap);
+      host.__dbx = { wrap: wrap, span: span };
+      (document.body || document.documentElement).appendChild(host);
     }
-    var tEl = document.getElementById(ID + '-t');
-    if (tEl && !window.__dbxCollectStop) tEl.textContent = TEXT;
+    var p = host.__dbx;
+    host.setAttribute('data-mode', MODE);
+    host.style.pointerEvents = MODE === 'lock' ? 'auto' : 'none';
+    host.style.opacity = '1';
+    p.wrap.style.background = MODE === 'lock' ? 'rgba(15,23,42,.16)' : 'transparent';
+    p.wrap.style.cursor = MODE === 'lock' ? 'not-allowed' : 'default';
+    if (!window.__dbxCollectStop) p.span.textContent = TEXT;
+    if (MODE === 'lock') { try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch(_){} }
     return true;
   } catch(_){ return false; }
 })()`;
 }
+
+/** Tạm nhả / bật lại việc nuốt chuột của lớp khoá — quanh một cú LĂN CHUỘT THẬT của app. */
+export const guestBusyPauseJs = (paused: boolean) => `(function(){
+  var h = document.getElementById('dbx-ai-busy');
+  if (h) h.style.pointerEvents = ${paused ? "'none'" : "(h.getAttribute('data-mode') === 'lock' ? 'auto' : 'none')"};
+  return true;
+})()`;
+
+/** Ẩn / hiện lớp báo (vẫn khoá) — quanh một lần CHỤP màn hình để ảnh không dính thẻ báo. */
+export const guestBusyVisibleJs = (visible: boolean) => `(function(){
+  var h = document.getElementById('dbx-ai-busy');
+  if (h) h.style.opacity = ${visible ? "'1'" : "'0'"};
+  return true;
+})()`;
 
 // ── Ghép các lần đọc + mốc ngày (chạy ở renderer, thuần hàm — có test) ───────
 

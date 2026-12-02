@@ -37,7 +37,7 @@ import { fmtDuration, mdToSpeech, speaker } from '@/lib/speech';
 import { useStt, useSttPrefs } from '@/lib/useStt';
 import { useSpeechProviders } from '@/lib/useSpeechProviders';
 import {
-  DENIED, captureScreen, closeViews, describeAction, openedViewsToClose, parseAction, pinTarget, releaseTarget,
+  DENIED, captureScreen, closeViews, abortActions, describeAction, onAiCancel, openedViewsToClose, parseAction, pinTarget, releaseTarget,
   runAction, stripAction, targetName, type AiTab, type ScreenShot,
 } from '@/lib/aiScreen';
 import { buildFile, kindOf, parseExports, saveBlob, stripExports, type ExportSpec, type Shot } from '@/lib/aiExportClient';
@@ -520,9 +520,14 @@ export default function AiChat({ screen, tabs }: { screen: string; tabs: AiTab[]
 
   const stopAsk = () => {
     stopRef.current = true;
+    abortActions();
     confirm?.resolve(false);
     if (jobRef.current) void call('stop', { id: jobRef.current }).catch(() => {});
   };
+  // Nút "Huỷ" trên lớp báo / khoá màn hình (lib/aiScreen.ts) = bấm Dừng ở đây.
+  const stopAskRef = useRef(stopAsk);
+  stopAskRef.current = stopAsk;
+  useEffect(() => onAiCancel(() => stopAskRef.current()), []);
 
   /** Hỏi lại câu hỏi của một câu trả lời: bỏ cặp hỏi–đáp đó rồi gửi lại câu hỏi.
    *  File đính kèm của lượt cũ không được gửi lại (nội dung không còn giữ). */

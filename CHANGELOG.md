@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Trợ lý AI — báo "đang tổng hợp dữ liệu" và KHOÁ màn hình trợ lý đang điều khiển, có nút Huỷ.** Khi trợ lý chỉ
+  **đọc** một màn hình: hiện thẻ báo, màn hình vẫn dùng bình thường. Khi trợ lý **cuộn / bấm** trên màn hình đó,
+  hoặc đang gom tin Zalo (`collect_chats`): phủ lớp khoá — không bấm, không lăn chuột được trên màn hình đó cho tới
+  khi xong; các menu khác dùng bình thường. Với Zalo chỉ khoá **đúng tài khoản đang bị quét** (rail tài khoản, tài
+  khoản Zalo khác, Telegram vẫn dùng được). Nút **Huỷ** trên thẻ: dừng việc trợ lý đang làm và mở khoá — đang gom
+  tin thì trợ lý trả lời bằng phần đã gom và ghi rõ phần chưa đọc; các trường hợp khác tương đương bấm Dừng trong
+  bảng chat. Bấm Dừng trong bảng chat giờ cũng dừng luôn lần gom tin đang chạy (trước đó nó chạy tiếp ở nền).
+  Trang web nhúng thì lớp khoá nằm NGAY TRONG trang (HTML của app không nổi lên trên `<webview>` được), trong shadow
+  root đóng nên trợ lý không đọc phải chữ của chính thẻ báo, và được ẩn lúc chụp màn hình gửi model. Thay cho thanh
+  "Dừng" nhỏ của bản `collect_chats` đầu. Gom tin giờ chạy trong cùng một lượt hàng đợi của tài khoản — automation
+  gửi tin không chen vào giữa lúc đang đọc. **Đã kiểm** (trang chat giả, Electron ẩn, chuột giả lập ở mức hệ thống):
+  khoá nuốt cú bấm + lăn chuột thật, script của app vẫn mở / đọc / cuộn được dưới lớp khoá, nút Huỷ phát tín hiệu,
+  chế độ chỉ báo không chặn gì. **Chưa kiểm:** chưa chạy trong app thật — lớp phủ cho menu KHÔNG phải trang web
+  (bám theo khung pane) và việc kéo focus bàn phím về cửa sổ chính khi bấm vào lớp khoá mới chỉ qua type-check.
+  Không chặn phím trong trang bị khoá (automation gửi tin cần phím thật) — dựa vào việc bỏ focus.
 - **Trợ lý AI — gom tin nhiều hội thoại Zalo trong MỘT bước (`collect_chats`), chạy được cả khi đang xem Zalo.**
   Trước đây tổng hợp Zalo là vòng "mở nhóm → cuộn → đọc", mỗi nhịp một lượt hỏi model, và hễ người dùng đang xem
   đúng tài khoản Zalo đó thì app chặn hẳn (chỉ đọc được nhóm đang mở sẵn — "đã quét 1/8"). Giờ app tự lái bằng
