@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Trợ lý AI — tự cuộn / tự mở hội thoại ở MỌI màn hình, kể cả khung Zalo người dùng đang xem; thêm `list_chats`.**
+  Trước đây app chủ động từ chối ("KHÔNG cuộn" / "KHÔNG mở") khi người dùng đang xem đúng tài khoản Zalo đó, nên
+  trợ lý không xem được tin / hội thoại bị khuất và quay ra bảo người dùng đổi menu. Giờ bỏ hai chốt chặn đó: trợ
+  lý cuộn hoặc mở hội thoại thì màn hình ấy bị **khoá tạm** (thẻ báo + nút Huỷ, như bản trước), xong tự mở lại hội
+  thoại cũ. Hành động mới **`list_chats`**: app tự cuộn danh sách hội thoại Zalo (danh sách ảo chỉ hiện ~13 dòng)
+  để đọc cả phần khuất phía dưới, trả về tên, nhóm / cá nhân, giờ tin cuối, số chưa đọc, chữ xem trước của các hội
+  thoại có tin từ mốc thời gian. `collect_chats` nhận tối đa 20 tên mỗi lần (trước 12). Hướng dẫn cho model sửa
+  theo: cần phần khuất thì tự cuộn, không bảo người dùng cuộn / đổi menu. Skill "Tổng hợp Zalo cho Techlead" trong
+  `configs/ai-skills.json` đổi một dòng sang dùng `list_chats` (có bản sao lưu cạnh nó). **Đã kiểm:** type-check;
+  `list_chats` trên trang chat giả (63 dòng qua 8 màn hình, đọc đúng số chưa đọc, bỏ qua ô "+12" của avatar, trả
+  danh sách về đầu); cách đọc dòng danh sách (`.preview-time`, avatar nhóm) đã đo trên Zalo thật hôm 02/12.
+  **Chưa kiểm:** chưa chạy trong app thật sau thay đổi này — việc bỏ chốt chặn cuộn / mở khi đang xem Zalo và
+  `list_chats` qua bảng trợ lý chưa có lượt chạy thật nào.
+
 ### Fixed
 
 - **Trợ lý AI — gom tin Zalo (`collect_chats`): hai lỗi lộ ra khi chạy trên chat.zalo.me thật (02/12/2026).**

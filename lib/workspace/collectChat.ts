@@ -209,6 +209,107 @@ export const guestBusyVisibleJs = (visible: boolean) => `(function(){
   return true;
 })()`;
 
+// ── Danh sách hội thoại (cả phần khuất phía dưới) ────────────────────────────
+
+export interface ChatRow {
+  name: string;
+  /** Nhãn giờ tin cuối đúng như Zalo ghi: "9 phút", "3 giờ", "Hôm qua", "2 ngày", "30/11". */
+  time: string;
+  /** Số tin chưa đọc trên dòng (0 = đã đọc; -1 = không rõ). */
+  unread: number;
+  group: boolean;
+  /** Chữ xem trước của tin cuối (đã cắt ngắn). */
+  preview: string;
+}
+
+/**
+ * Đọc danh sách hội thoại của guest chat: danh sách là react-virtualized (chỉ ~13 dòng có trong
+ * DOM) nên phải TỰ CUỘN danh sách trong trang để thấy phần khuất, gom dần, rồi trả về đầu.
+ * `maxPages` màn hình; dừng sớm khi `stopAfterOlder` dòng liên tiếp có nhãn giờ khớp `olderRe`
+ * (vd đã qua hết các hội thoại của hôm nay). Chỉ đọc + cuộn danh sách, không bấm gì.
+ */
+export function buildListChatsScript(
+  dir: { listSelectors?: string[]; itemSelectors?: string[]; nameSelectors?: string[] },
+  opts: { maxPages: number; olderRe?: string; stopAfterOlder?: number },
+): string {
+  return `(async function(){
+  var R = { ok:false, error:'', rows:[], ended:false, pages:0 };
+  try {
+    var ITEM = ${json(dir.itemSelectors ?? [])}, NAME = ${json(dir.nameSelectors ?? [])};
+    var MAXP = ${Math.max(1, Math.min(60, Math.floor(opts.maxPages)))}, OLDER = ${json(opts.olderRe ?? '')}, STOPN = ${Math.max(1, Math.floor(opts.stopAfterOlder ?? 6))};
+    var olderRe = OLDER ? new RegExp(OLDER, 'i') : null;
+    var sleep = function(ms){ return new Promise(function(r){ setTimeout(r, ms); }); };
+    var tidy = function(s){ return String(s||'').replace(/\\s+/g,' ').trim(); };
+    function rows(){
+      for (var i=0;i<ITEM.length;i++){ try { var r = document.querySelectorAll(ITEM[i]); if (r.length) return r; } catch(_){} }
+      return [];
+    }
+    function scroller(){
+      var c = document.querySelector('.ReactVirtualized__Grid__innerScrollContainer') || document.querySelector('.virtualized-scroll') || document.querySelector('.ReactVirtualized__Grid');
+      var g = 0;
+      while (c && g++ < 6) { if (c.scrollHeight > c.clientHeight + 20) return c; c = c.parentElement; }
+      return null;
+    }
+    function nameOf(row){
+      for (var i=0;i<NAME.length;i++){ try { var n = row.querySelector(NAME[i]); if (n) { var t = tidy(n.textContent); if (t) return t; } } catch(_){} }
+      return '';
+    }
+    function unreadOf(row){
+      try {
+        var leaves = row.querySelectorAll('*');
+        for (var i=0;i<leaves.length;i++){
+          if (leaves[i].children.length) continue;
+          if (leaves[i].closest('[class*="avatar"], .preview-time, .z-conv-message, .conv-item-body')) continue;
+          var t = String(leaves[i].textContent||'').replace(/\\s+/g,'');
+          if (/^\\d{1,3}\\+?$/.test(t)) return parseInt(t, 10) || 1;
+        }
+        if (/unread/i.test(String(row.className||'')) || row.querySelector('[class*="unread"]')) return 1;
+        return 0;
+      } catch(_){ return -1; }
+    }
+    // Danh sách ở nền có thể chưa vẽ dòng nào → "hâm" bằng sự kiện cuộn.
+    for (var w=0; w<20 && !rows().length; w++){
+      var s0 = scroller();
+      if (s0) { try { s0.scrollTop = 0; s0.dispatchEvent(new Event('scroll', { bubbles:true })); } catch(_){} }
+      await sleep(300);
+    }
+    if (!rows().length) { R.error = 'danh sách hội thoại chưa hiện dòng nào'; return R; }
+    var sc = scroller();
+    if (sc) { sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll', { bubbles:true })); await sleep(350); }
+    var seen = {}, older = 0, waits = 0;
+    for (var p=0; p<MAXP; p++){
+      R.pages = p + 1;
+      var rs = rows();
+      for (var i=0;i<rs.length;i++){
+        var nm = nameOf(rs[i]);
+        if (!nm || seen[nm]) continue;
+        seen[nm] = 1;
+        var pt = rs[i].querySelector('.preview-time');
+        var time = pt ? tidy(pt.textContent) : '';
+        var pv = rs[i].querySelector('.z-conv-message, .conv-item-body');
+        R.rows.push({ name: nm, time: time, unread: unreadOf(rs[i]), group: !!rs[i].querySelector('.zavatar-multi'), preview: pv ? tidy(pv.textContent).slice(0, 80) : '' });
+        if (olderRe && time) { if (olderRe.test(time)) older++; else older = 0; }
+      }
+      if (olderRe && older >= STOPN) break;
+      if (!sc) { R.ended = true; break; }
+      if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4) {
+        // Zalo nạp thêm hội thoại cũ khi chạm đáy — chờ xem danh sách có dài ra không.
+        if (waits >= 3) { R.ended = true; break; }
+        var h = sc.scrollHeight; waits++;
+        await sleep(800);
+        if (sc.scrollHeight <= h) { R.ended = true; break; }
+        continue;
+      }
+      sc.scrollTop = sc.scrollTop + Math.max(120, Math.floor(sc.clientHeight * 0.8));
+      await sleep(280);
+    }
+    if (sc) { try { sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll', { bubbles:true })); } catch(_){} }
+    R.ok = true;
+    return R;
+  } catch(e){ R.error = 'lỗi trong trang: ' + (e && e.message ? e.message : String(e)); return R; }
+})()`;
+}
+
 // ── Ghép các lần đọc + mốc ngày (chạy ở renderer, thuần hàm — có test) ───────
 
 const tidy = (s: string) => s.replace(/\s+/g, ' ').trim();
