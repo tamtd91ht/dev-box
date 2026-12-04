@@ -271,6 +271,16 @@ export interface CreateRepoResult {
   cloneError: string | null;
 }
 
+/** Kết quả action `move-repo` — xem lib/gitMove (server). */
+export interface MoveRepoResult {
+  from: string;
+  to: string;
+  name: string;
+  copied: boolean;
+  targetProjectId: string | null;
+  leftover: string | null;
+}
+
 /** Một repo trong group GitLab — kết quả của action `scan-gitlab-group`. */
 export interface GroupRepo {
   id: number;

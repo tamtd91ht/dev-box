@@ -181,6 +181,20 @@ export async function recordRepo(projectName: string, repoPath: string, url: str
   return projects;
 }
 
+/**
+ * Bỏ MỘT repo khỏi project trong manifest — gọi khi repo được chuyển sang
+ * project khác (lib/gitMove). Project hết repo thì bỏ luôn, như syncManifest.
+ */
+export async function removeRepoFromManifest(projectName: string, repoPath: string): Promise<ManifestProject[]> {
+  const projects = await readManifest();
+  const proj = projects.find((p) => p.name === projectName);
+  if (!proj) return projects;
+  proj.repos = proj.repos.filter((r) => r.path !== repoPath);
+  const next = projects.filter((p) => p.repos.length > 0);
+  await writeManifest(next);
+  return next;
+}
+
 /** Một repo có trong manifest nhưng chưa có trên đĩa. */
 export interface MissingRepo {
   path: string;

@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Tab Git — nút "⇄ Chuyển": dời repo đặt nhầm project sang project / thư mục khác.** Chọn một project khác
+  (repo vào thẳng thư mục gốc của nó) hoặc một thư mục bất kỳ; server dời nguyên thư mục repo (lịch sử, branch,
+  stash, thay đổi chưa commit, remote đi theo). Cùng ổ dùng rename, khác ổ thì copy xong mới xoá bản cũ (copy lỗi
+  → dọn bản dở, bản gốc còn nguyên; không xoá được bản cũ → báo để xoá tay). Chặn: repo là chính thư mục gốc của
+  một project, repo chứa app DevBox đang chạy, đích nằm trong repo, đích đã tồn tại. Manifest
+  `gitprojects.shared.json` được bỏ repo khỏi project cũ và ghi vào project mới (nếu đích là một project). Xong thì
+  app tự mở project đích và chọn sẵn repo. **Đã kiểm:** type-check; `moveRepo` chạy trên repo giả — cùng ổ, khác
+  ổ (C:→E:, kể cả file chỉ-đọc trong `.git`), giữ file chưa commit + remote, hai chốt chặn báo lỗi đúng.
+  **Chưa kiểm:** chưa bấm thử trong app thật; chưa thử ca thư mục bị VS Code khoá trên Windows; nhánh ghi manifest
+  chưa chạy thật.
+
 ### Changed
 
 - **Trợ lý AI — tự cuộn / tự mở hội thoại ở MỌI màn hình, kể cả khung Zalo người dùng đang xem; thêm `list_chats`.**

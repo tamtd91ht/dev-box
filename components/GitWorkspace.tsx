@@ -34,6 +34,8 @@ import {
   type ListNamespacesResult,
   type NamespaceOption,
   type CreateRepoResult,
+  type MoveRepoResult,
+  gitActionLong,
   GITLAB_PATH_RE,
 } from '@/lib/git';
 import FolderPicker from './FolderPicker';
@@ -148,6 +150,8 @@ export default function GitWorkspace() {
   const [groupCloneOpen, setGroupCloneOpen] = useState(false);
   // Create dialog — creates a NEW GitLab project, then clones it into that root.
   const [createOpen, setCreateOpen] = useState(false);
+  // Chuyển repo đang chọn sang project/thư mục khác (đặt nhầm project).
+  const [moveOpen, setMoveOpen] = useState(false);
   const [repos, setRepos] = useState<RepoInfo[]>([]);
   /** Project được trỏ THẲNG vào một repo (root chính là working tree) — repo duy
    *  nhất trong dropdown là chính project. Ẩn Clone/Tạo repo: chúng clone vào
@@ -575,6 +579,24 @@ export default function GitWorkspace() {
     flash(`Đã clone ${res.name}`);
   }
 
+  // Repo vừa được dời đi. Đích là root của một project → mở project đó và chọn
+  // sẵn repo (qua LAST_REPO_KEY mà loadRepos đọc); không thì chỉ quét lại
+  // project hiện tại để repo biến khỏi danh sách.
+  async function afterMove(res: MoveRepoResult) {
+    setMoveOpen(false);
+    const extra = res.leftover ? ` — chưa xoá được bản cũ ở ${res.leftover}, xoá tay giúp` : '';
+    flash(`Đã chuyển ${res.name} → ${res.to}${extra}`);
+    if (res.targetProjectId) {
+      try {
+        writeLocal(LAST_REPO_KEY + ':' + res.targetProjectId, res.to);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (res.targetProjectId && res.targetProjectId !== projectRef.current) setActiveProjectId(res.targetProjectId);
+    else await loadRepos(projectRef.current);
+  }
+
   // Một lượt clone cả group vừa xong (hộp thoại vẫn mở để xem kết quả). Thư mục
   // cha có thể là project đang mở, project khác, hoặc project vừa được thêm.
   async function afterGroupClone(res: GroupCloneDone) {
@@ -890,6 +912,7 @@ export default function GitWorkspace() {
   const manageVisible = showManage || repos.length === 0;
   const curBranch = branchInfo?.current ?? status?.branch ?? '';
   const sideTarget = sideBranch && sideBranch !== curBranch ? sideBranch : '';
+  const repoIsProjectRoot = !!repos.find((r) => r.path === repo)?.self;
 
   return (
     <div className="sg-root">
@@ -922,6 +945,11 @@ export default function GitWorkspace() {
         <ToolBtn icon="🛡" label="Scan" title="Chạy Claude Code /scan-security trên branch đang checkout"
           disabled={!canAct || !repo} running={commandRunning === 'scan'} onClick={doScanSecurity} />
         <span className="sg-tb-sep" />
+        <ToolBtn icon="⇄" label="Chuyển"
+          title={repoIsProjectRoot
+            ? 'Repo này là chính thư mục gốc của project — đổi chỗ bằng cách sửa đường dẫn project trong Quản lý'
+            : 'Chuyển repo này sang project / thư mục khác (khi đặt nhầm project)'}
+          disabled={!canAct || !repo || repoIsProjectRoot} onClick={() => setMoveOpen(true)} />
         <ToolBtn icon="↻" label="Làm mới" title="Làm mới trạng thái"
           disabled={!canAct || !repo} onClick={() => { refresh(repo); if (view === 'history') loadLog(repo); }} />
         <span style={{ flex: 1 }} />
@@ -1697,6 +1725,17 @@ export default function GitWorkspace() {
         />
       )}
 
+      {moveOpen && repo && (
+        <MoveRepoModal
+          repo={repo}
+          repoName={repoName}
+          projects={projects}
+          dirty={!!status?.files.length}
+          onClose={() => setMoveOpen(false)}
+          onMoved={afterMove}
+        />
+      )}
+
       {branchPickerOpen && repo && (
         <BranchPickerModal
           repo={repo}
@@ -1728,6 +1767,156 @@ export default function GitWorkspace() {
         />
       )}
     </div>
+  );
+}
+
+// ── Move repo modal (đặt nhầm project → dời sang chỗ khác) ──────────────────────
+
+interface MoveRepoModalProps {
+  repo: string;
+  repoName: string;
+  projects: GitProject[];
+  /** Repo đang có thay đổi chưa commit — vẫn dời được, chỉ nhắc cho rõ. */
+  dirty: boolean;
+  onClose: () => void;
+  onMoved: (res: MoveRepoResult) => void;
+}
+
+/** Thư mục cha của một đường dẫn (Windows hoặc POSIX), bỏ dấu phân cách cuối. */
+function parentDir(p: string): string {
+  const t = p.replace(/[\\/]+$/, '');
+  const i = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/'));
+  return i > 0 ? t.slice(0, i) : t;
+}
+
+function samePath(a: string, b: string): boolean {
+  const n = (s: string) => s.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+  return n(a) === n(b);
+}
+
+/**
+ * Chọn đích cho repo: một project khác (repo vào thẳng root của nó) hoặc thư mục
+ * bất kỳ. Server dời nguyên thư mục — lịch sử, branch, thay đổi dở đi theo.
+ */
+function MoveRepoModal({ repo, repoName, projects, dirty, onClose, onMoved }: MoveRepoModalProps) {
+  const folder = repo.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? repo;
+  const here = parentDir(repo);
+  const others = projects.filter((p) => !samePath(p.root, here) && !samePath(p.root, repo));
+  const [pick, setPick] = useState<string>(others[0]?.id ?? '__custom__');
+  const [custom, setCustom] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const isCustom = pick === '__custom__';
+  const targetParent = isCustom ? custom.trim() : others.find((p) => p.id === pick)?.root ?? '';
+  const sep = targetParent.includes('/') && !targetParent.includes('\\') ? '/' : '\\';
+  const dest = targetParent ? `${targetParent.replace(/[\\/]+$/, '')}${sep}${folder}` : '';
+  const sameAsHere = !!targetParent && samePath(targetParent, here);
+  const canSubmit = !busy && !!targetParent && !sameAsHere;
+
+  const submit = useCallback(async () => {
+    if (!canSubmit) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      // Khác ổ đĩa là copy cả repo — có thể lâu, nên không dùng timeout mặc định.
+      const res = await gitActionLong<MoveRepoResult>(
+        'move-repo',
+        isCustom ? { repo, targetParent } : { repo, targetProjectId: pick },
+        15 * 60_000,
+      );
+      onMoved(res);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [canSubmit, isCustom, repo, targetParent, pick, onMoved]);
+
+  return (
+    <>
+      <div className="modal-backdrop" onClick={() => !busy && onClose()}>
+        <div className="modal" onClick={(e) => e.stopPropagation()} style={{ width: 'min(580px, 94vw)' }}>
+          <div className="status-line" style={{ marginBottom: 10 }}>
+            <h3 style={{ margin: 0, flex: 1 }}>Chuyển repo {repoName || folder}</h3>
+            <button className="ghost sm" onClick={onClose} disabled={busy}>✕</button>
+          </div>
+
+          <div className="small" style={{ color: 'var(--muted)', marginBottom: 10 }}>
+            Dời nguyên thư mục <code className="small">{repo}</code> sang chỗ mới — lịch sử, branch, stash và
+            thay đổi chưa commit đi theo, remote giữ nguyên.
+          </div>
+
+          <label className="small" style={{ color: 'var(--muted)' }}>Chuyển tới</label>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, margin: '4px 0 10px' }}>
+            {others.map((p) => (
+              <label key={p.id} className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+                <input type="radio" name="move-target" checked={pick === p.id} disabled={busy} onChange={() => setPick(p.id)} />
+                <b>{p.name}</b>
+                <code className="small" style={{ color: 'var(--muted)' }}>{p.root}</code>
+              </label>
+            ))}
+            <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+              <input type="radio" name="move-target" checked={isCustom} disabled={busy} onChange={() => setPick('__custom__')} />
+              Thư mục khác…
+            </label>
+            {isCustom && (
+              <div style={{ display: 'flex', gap: 6, paddingLeft: 24 }}>
+                <input
+                  type="text"
+                  value={custom}
+                  onChange={(e) => setCustom(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && submit()}
+                  placeholder="thư mục cha, vd E:\work\du-an-khac"
+                  disabled={busy}
+                  autoFocus
+                  style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
+                />
+                <button className="ghost sm" onClick={() => setPickerOpen(true)} disabled={busy}>📁 Chọn…</button>
+              </div>
+            )}
+          </div>
+
+          {dest && !sameAsHere && (
+            <div className="small" style={{ marginBottom: 8 }}>
+              Vị trí mới: <code className="small">{dest}</code>
+            </div>
+          )}
+          {sameAsHere && <div className="badge warn">⚠ Repo đang nằm ngay trong thư mục này rồi.</div>}
+          {dirty && (
+            <div className="badge info" style={{ marginTop: 6 }}>
+              Repo có thay đổi chưa commit — chúng vẫn được giữ nguyên khi chuyển.
+            </div>
+          )}
+          {err && <pre className="code" style={{ color: 'var(--err)', margin: '10px 0 0', whiteSpace: 'pre-wrap' }}>{err}</pre>}
+
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 14 }}>
+            <span className="small" style={{ flex: 1, color: 'var(--muted)' }}>
+              Đóng VS Code / terminal đang mở repo này trước, nếu không Windows sẽ khoá thư mục.
+            </span>
+            <button className="ghost sm" onClick={onClose} disabled={busy}>Hủy</button>
+            <button className="sm" onClick={submit} disabled={!canSubmit}>
+              {busy ? <><span className="spinner" aria-hidden /> Đang chuyển…</> : '⇄ Chuyển'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Ngoài .modal: .modal có backdrop-filter nên phần tử fixed bên trong bị nhốt. */}
+      {pickerOpen && (
+        <FolderPicker
+          initial={custom.trim() || undefined}
+          title="Chọn thư mục đích"
+          hint={`Repo sẽ thành thư mục con “${folder}” của thư mục đang mở.`}
+          onPick={(picked) => {
+            setCustom(picked);
+            setPickerOpen(false);
+          }}
+          onClose={() => setPickerOpen(false)}
+        />
+      )}
+    </>
   );
 }
 

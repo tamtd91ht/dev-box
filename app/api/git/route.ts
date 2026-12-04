@@ -46,6 +46,7 @@ import { getProject, allowedRoots, listProjects, validateRoot } from '@/lib/gitP
 import { scanGroup, GitLabTokenError } from '@/lib/gitlabGroups';
 import { startCloneJob, getCloneJob, cancelCloneJob } from '@/lib/gitGroupClone';
 import { recordRepo } from '@/lib/gitManifest';
+import { moveRepo } from '@/lib/gitMove';
 import { runReviewMr, runScanSecurity, serviceNameFromRepoPath, validateBranch } from '@/lib/reviewMr';
 import { listOpenMergeRequests, mergeMergeRequest, repoGitLabRef } from '@/lib/gitlabMr';
 import { listTokens, setToken, deleteToken, tokenStatus } from '@/lib/gitlabTokens';
@@ -412,6 +413,18 @@ export async function POST(req: NextRequest) {
       case 'push': {
         const out = await push(repo);
         return NextResponse.json({ output: out, status: await status(repo) });
+      }
+
+      case 'move-repo': {
+        // Dời repo đặt nhầm project sang thư mục khác. Đích là root của một
+        // project (targetProjectId) hoặc thư mục bất kỳ (targetParent).
+        let parent: unknown = body.targetParent;
+        if (typeof body.targetProjectId === 'string' && body.targetProjectId) {
+          const p = await getProject(body.targetProjectId);
+          if (!p) throw new Error(`unknown project: ${body.targetProjectId}`);
+          parent = p.root;
+        }
+        return NextResponse.json(await moveRepo(repo, parent));
       }
 
       case 'review-mr': {
